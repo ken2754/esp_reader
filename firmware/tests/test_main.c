@@ -10,6 +10,8 @@ int main(void)
     run_layout_tests();
     run_ui_state_tests();
     run_storage_tests();
+    run_input_driver_tests();
+    run_wifi_sync_tests();
 
     printf("=== Summary: %d tests run, %d failed ===\n", g_tests_run, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;

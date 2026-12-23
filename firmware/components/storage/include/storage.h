@@ -10,19 +10,28 @@
 extern "C" {
 #endif
 
-#define STORAGE_DEFAULT_MOUNT_POINT "/littlefs"
+#define STORAGE_DEFAULT_MOUNT_POINT "/sdcard"
 #define STORAGE_DIGEST_FILENAME     "digest_latest.json"
 #define STORAGE_STATE_FILENAME      "device_state.json"
 
+/* Waveshare ESP32-S3-ePaper-3.97 / ESPresso SDSPI on SPI3_HOST */
+#define STORAGE_SDSPI_MISO_GPIO     15
+#define STORAGE_SDSPI_CLK_GPIO      16
+#define STORAGE_SDSPI_MOSI_GPIO     17
+#define STORAGE_SDSPI_CS_GPIO       18
+
 /**
- * Mount local persistent storage (LittleFS on internal flash or FAT32 on SD).
+ * Mount local persistent storage (FAT32 SD card via SDSPI on SPI3_HOST under ESP_PLATFORM).
+ * If `mount_point` is NULL or empty, defaults to STORAGE_DEFAULT_MOUNT_POINT ("/sdcard").
  * On host Linux, returns true immediately.
- *
- * TODO(verify-against-ESPresso-wiring):
- *   Confirm whether production target stores JSON & fonts on LittleFS partition
- *   or SD card (SPI2 shared vs SPI3 vs SDMMC).
  */
 bool storage_mount(const char *mount_point);
+
+/**
+ * Unmount the FAT32 SD card and free SPI3_HOST (under ESP_PLATFORM).
+ * Safe to call if not mounted; no-op on host Linux.
+ */
+void storage_unmount(void);
 
 /**
  * Parse `digest_latest.json` buffer into `out`.

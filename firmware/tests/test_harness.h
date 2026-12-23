@@ -53,5 +53,7 @@ void run_kinsoku_tests(void);
 void run_layout_tests(void);
 void run_ui_state_tests(void);
 void run_storage_tests(void);
+void run_input_driver_tests(void);
+void run_wifi_sync_tests(void);
 
 #endif /* EPAPER_TEST_HARNESS_H */

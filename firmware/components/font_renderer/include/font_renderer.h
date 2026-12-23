@@ -7,6 +7,10 @@
 #include "epd_hal.h"
 #include "layout_engine.h"
 
+#ifdef ESP_PLATFORM
+#include "esp_partition.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -90,12 +94,30 @@ typedef struct {
     const epdf_font_entry_t *entries[2]; /**< Resolved EPDF entries for SMALL & LARGE */
     font_provider_fn provider;    /**< Optional custom binary font provider */
     void *provider_ctx;
+#ifdef ESP_PLATFORM
+    esp_partition_mmap_handle_t mmap_handle; /**< Handle for releasing flash mmap */
+    bool mmap_active;                        /**< True if mmap_handle is active */
+#endif
 } font_renderer_t;
 
 /**
  * Initialize font renderer with 2-size defaults ("jp_16_reg" 16px, "jp_24_reg" 24px).
  */
 void font_renderer_init(font_renderer_t *fr, font_provider_fn provider, void *provider_ctx);
+
+/**
+ * Initialize font renderer and memory-map an EPDF v1 binary image from a flash
+ * data partition (subtype 0x40, default label "fonts" when partition_label is NULL).
+ * On failure (or on Linux host builds), leaves `r` initialized with placeholder
+ * fallback glyphs and returns false.
+ */
+bool font_renderer_init_from_partition(font_renderer_t *r, const char *partition_label);
+
+/**
+ * Release any flash mmap handle acquired by font_renderer_init_from_partition()
+ * and unmount the EPDF buffer. Safe to call multiple times or on host builds.
+ */
+void font_renderer_deinit(font_renderer_t *r);
 
 /**
  * Mount an in-memory or flash-mmap'd EPDF v1 binary font image (ESPresso format).

@@ -2,20 +2,28 @@
 # Aligned with ken2754/ESPresso hardware specs
 CONFIG_IDF_TARGET="esp32s3"
 
+# CPU @ 240MHz (ESP-IDF v5.x canonical option)
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
 # 16MB Flash + 8MB Octal PSRAM @ 80MHz
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 
-# Custom partition table (TODO: add partitions.csv with 2MB 'fonts' data partition subtype 0x40 @ 0x310000)
+# Custom partition table (includes 2MB 'fonts' data partition subtype 0x40 @ 0x310000)
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# FATFS Long File Names (required for digest_latest.json and device_state.json on SD)
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=127
 
 # Main task stack & FreeRTOS
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
-# TLS certificate bundle for Google OAuth2 / Drive HTTPS calls
+# HTTPS + TLS certificate bundle for Google OAuth2 / Drive API calls
+CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 

@@ -6,8 +6,16 @@
 #include <string.h>
 
 #ifdef ESP_PLATFORM
+#include "driver/sdspi_host.h"
+#include "driver/spi_common.h"
 #include "esp_log.h"
+#include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
+
 static const char *TAG = "storage";
+static sdmmc_card_t *s_sd_card = NULL;
+static bool s_sd_spi_initialized = false;
+static char s_mount_point[64] = STORAGE_DEFAULT_MOUNT_POINT;
 #endif
 
 /* -------------------------------------------------------------------------
@@ -840,19 +848,94 @@ size_t storage_serialize_device_state_json(const device_state_t *st,
 
 bool storage_mount(const char *mount_point)
 {
-    (void)mount_point;
 #ifdef ESP_PLATFORM
-    /*
-     * TODO(verify-against-ESPresso-wiring):
-     *   - If using internal flash LittleFS: call esp_vfs_littlefs_register()
-     *     with partition_label = "storage" and base_path = mount_point.
-     *   - If using SD card: mount via esp_vfs_fat_sdspi_mount() or
-     *     esp_vfs_fat_sdmmc_mount() after verifying SPI bus sharing with EPD.
-     */
-    ESP_LOGI(TAG, "storage_mount(%s): TODO wire LittleFS/SD VFS registration",
-             mount_point ? mount_point : STORAGE_DEFAULT_MOUNT_POINT);
-#endif
+    if (s_sd_card != NULL) {
+        return true;
+    }
+
+    const char *mp = (mount_point && mount_point[0] != '\0')
+                         ? mount_point
+                         : STORAGE_DEFAULT_MOUNT_POINT;
+
+    spi_bus_config_t bus_cfg = {
+        .mosi_io_num = STORAGE_SDSPI_MOSI_GPIO,
+        .miso_io_num = STORAGE_SDSPI_MISO_GPIO,
+        .sclk_io_num = STORAGE_SDSPI_CLK_GPIO,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 4000,
+    };
+
+    esp_err_t ret = spi_bus_initialize(SPI3_HOST, &bus_cfg, SDSPI_DEFAULT_DMA);
+    if (ret == ESP_OK) {
+        s_sd_spi_initialized = true;
+    } else if (ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "Failed to initialize SPI3_HOST for SD card: %s", esp_err_to_name(ret));
+        return false;
+    }
+
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    host.slot = SPI3_HOST;
+
+    sdspi_device_config_t dev_config = SDSPI_DEVICE_CONFIG_DEFAULT();
+    dev_config.gpio_cs = STORAGE_SDSPI_CS_GPIO;
+    dev_config.host_id = SPI3_HOST;
+
+    esp_vfs_fat_sdmmc_mount_config_t mount_config = {
+        .format_if_mount_failed = false,
+        .max_files = 5,
+        .allocation_unit_size = 16 * 1024,
+    };
+
+    s_sd_card = NULL;
+    ret = esp_vfs_fat_sdspi_mount(mp, &host, &dev_config, &mount_config, &s_sd_card);
+    if (ret != ESP_OK) {
+        s_sd_card = NULL;
+        ESP_LOGE(TAG, "Failed to mount SD card at %s: %s", mp, esp_err_to_name(ret));
+        if (s_sd_spi_initialized) {
+            spi_bus_free(SPI3_HOST);
+            s_sd_spi_initialized = false;
+        }
+        return false;
+    }
+
+    strncpy(s_mount_point, mp, sizeof(s_mount_point) - 1);
+    s_mount_point[sizeof(s_mount_point) - 1] = '\0';
+    ESP_LOGI(TAG, "SD card mounted at %s (SPI3_HOST MISO=%d CLK=%d MOSI=%d CS=%d)",
+             s_mount_point,
+             STORAGE_SDSPI_MISO_GPIO, STORAGE_SDSPI_CLK_GPIO,
+             STORAGE_SDSPI_MOSI_GPIO, STORAGE_SDSPI_CS_GPIO);
+    sdmmc_card_print_info(stdout, s_sd_card);
     return true;
+#else
+    (void)mount_point;
+    return true;
+#endif
+}
+
+void storage_unmount(void)
+{
+#ifdef ESP_PLATFORM
+    if (s_sd_card != NULL) {
+        esp_err_t err = esp_vfs_fat_sdcard_unmount(s_mount_point, s_sd_card);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to unmount SD card at %s: %s",
+                     s_mount_point, esp_err_to_name(err));
+        } else {
+            ESP_LOGI(TAG, "SD card unmounted cleanly from %s", s_mount_point);
+        }
+        s_sd_card = NULL;
+    }
+    if (s_sd_spi_initialized) {
+        esp_err_t err = spi_bus_free(SPI3_HOST);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to free SPI3_HOST: %s", esp_err_to_name(err));
+        } else {
+            ESP_LOGI(TAG, "SPI3_HOST freed cleanly");
+        }
+        s_sd_spi_initialized = false;
+    }
+#endif
 }
 
 static char *read_entire_file(const char *path, size_t *out_len)

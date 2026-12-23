@@ -1,8 +1,10 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "epd_hal.h"
 #include "font_renderer.h"
+#include "input_driver.h"
 #include "layout_engine.h"
 #include "news_models.h"
 #include "storage.h"
@@ -22,60 +24,76 @@ static const char *TAG = "app_main";
 /* Static allocation to keep FreeRTOS main task stack small */
 static epd_hal_t s_epd;
 static font_renderer_t s_font;
+static input_driver_t s_input;
 static layout_cache_t s_layout_cache;
 static digest_doc_t s_digest;
 static device_state_t s_state;
 static ui_ctx_t s_ui;
 
-static ui_event_t poll_input_event(void)
+#ifdef ESP_PLATFORM
+static wifi_sync_config_t s_sync_cfg;
+
+/* 2025-01-01T00:00:00Z: treat RTC earlier than this as unsynced (8h fallback) */
+#define APP_MIN_VALID_EPOCH_SEC  1735689600LL
+#define APP_NIGHTLY_SYNC_HOUR    4
+#define APP_NIGHTLY_SYNC_MINUTE  5
+#define APP_IDLE_SLEEP_MS        60000u
+
+static bool run_wifi_sync_cycle(const char *reason)
 {
-    /*
-     * TODO(verify-against-ESPresso-wiring):
-     *   Map physical buttons / rotary encoder GPIO interrupts to logical UI events:
-     *   UI_EV_NEXT, UI_EV_PREV, UI_EV_SELECT, UI_EV_BACK,
-     *   UI_EV_STAR, UI_EV_TOGGLE_ORIENT, UI_EV_TOGGLE_FONT.
-     */
-    return UI_EV_NONE;
+    ESP_LOGI(TAG, "Starting Wi-Fi + Drive sync (%s)", reason);
+    if (!wifi_sync_load_config_from_nvs(&s_sync_cfg)) {
+        ESP_LOGW(TAG, "Sync skipped: NVS 'secrets' config incomplete or missing");
+        return false;
+    }
+
+    wifi_sync_result_t res = wifi_sync_run_once(&s_sync_cfg,
+                                                &s_digest,
+                                                &s_state,
+                                                &s_layout_cache);
+    ESP_LOGI(TAG, "Sync done: wifi=%d sntp=%d state_up=%d digest_dl=%d conflict=%d articles=%u",
+             res.wifi_connected, res.sntp_synced, res.state_uploaded,
+             res.digest_downloaded, res.conflict_detected,
+             (unsigned)s_digest.article_count);
+    return res.digest_downloaded;
 }
+#endif
 
 void app_main(void)
 {
 #ifdef ESP_PLATFORM
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        nvs_flash_init();
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
     }
-    ESP_LOGI(TAG, "Starting e-paper news reader MVP (1bpp, SSD1677 800x480)");
+    ESP_ERROR_CHECK(ret);
+    ESP_LOGI(TAG, "Starting e-paper news reader (1bpp, SSD1677 800x480)");
 #endif
+
+    input_driver_prepare_boot();
 
     digest_doc_init(&s_digest);
     device_state_init_default(&s_state);
     layout_cache_init(&s_layout_cache);
 
     storage_mount(STORAGE_DEFAULT_MOUNT_POINT);
+    epd_hal_init(&s_epd);
+    font_renderer_init_from_partition(&s_font, "fonts");
+    input_driver_init(&s_input);
+
     storage_load_state_file(STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME, &s_state);
     storage_load_digest_file(STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_DIGEST_FILENAME,
                              &s_digest, &s_layout_cache);
 
-    epd_hal_init(&s_epd);
-    font_renderer_init(&s_font, NULL, NULL);
-
 #ifdef ESP_PLATFORM
-    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) {
-        /* Nightly scheduled sync wake-up */
-        wifi_sync_config_t sync_cfg = {
-            .wifi_ssid = NULL,           /* TODO(secrets): load from NVS */
-            .wifi_password = NULL,       /* TODO(secrets): load from NVS */
-            .oauth_client_id = NULL,     /* TODO(oauth2): load from NVS */
-            .oauth_refresh_token = NULL, /* TODO(oauth2): load from NVS */
-            .drive_digest_id = NULL,     /* TODO(drive): load from NVS */
-            .drive_state_id = NULL,      /* TODO(drive): load from NVS */
-            .local_digest_path = STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_DIGEST_FILENAME,
-            .local_state_path = STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME,
-            .sntp_timeout_ms = 10000,
-        };
-        wifi_sync_run_once(&sync_cfg, &s_digest, &s_state, &s_layout_cache);
+    esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
+    if (wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
+        /* (a) Scheduled nightly 04:05 JST wake-up */
+        run_wifi_sync_cycle("scheduled timer wake");
+    } else if (s_digest.article_count == 0) {
+        /* (b) First cold boot / empty SD card: fetch initial digest automatically */
+        run_wifi_sync_cycle("no local digest on SD");
     }
 #endif
 
@@ -83,10 +101,25 @@ void app_main(void)
 
 #ifdef ESP_PLATFORM
     uint32_t idle_ticks = 0;
-    const uint32_t idle_sleep_threshold = 600; /* 60s @ 100ms poll */
+    const uint32_t idle_sleep_threshold = APP_IDLE_SLEEP_MS / INPUT_POLL_INTERVAL_MS; /* 60s @ 50Hz */
+
     for (;;) {
-        ui_event_t ev = poll_input_event();
-        if (ev != UI_EV_NONE) {
+        ui_event_t ev = input_driver_poll(&s_input, s_ui.screen);
+        bool manual_sync = input_driver_sync_requested(&s_input);
+
+        if (manual_sync) {
+            /* (c) Manual Wi-Fi + Drive sync triggered via BOOT 2s long-press */
+            idle_ticks = 0;
+            if (s_state.dirty) {
+                storage_save_state_file(
+                    STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME, &s_state);
+            }
+            if (run_wifi_sync_cycle("manual BOOT long-press")) {
+                ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
+            } else {
+                ui_render(&s_ui, EPD_REFRESH_FULL);
+            }
+        } else if (ev != UI_EV_NONE) {
             idle_ticks = 0;
             ui_handle_event(&s_ui, ev);
             if (s_state.dirty) {
@@ -96,14 +129,24 @@ void app_main(void)
         } else {
             idle_ticks++;
             if (idle_ticks >= idle_sleep_threshold) {
+                if (s_state.dirty) {
+                    storage_save_state_file(
+                        STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME, &s_state);
+                }
                 epd_hal_sleep(&s_epd);
-                /* TODO(sntp): compute exact seconds until next 04:00 local nightly sync */
-                wifi_sync_enter_deep_sleep(3600ULL * 8ULL);
+                storage_unmount();
+                input_driver_prepare_sleep();
+
+                time_t now = time(NULL);
+                int64_t now_utc = ((int64_t)now >= APP_MIN_VALID_EPOCH_SEC) ? (int64_t)now : 0;
+                uint64_t sleep_sec = wifi_sync_seconds_until_next_jst(
+                    now_utc, APP_NIGHTLY_SYNC_HOUR, APP_NIGHTLY_SYNC_MINUTE);
+                ESP_LOGI(TAG, "Idle 60s; entering deep sleep for %llu s (next 04:05 JST)",
+                         (unsigned long long)sleep_sec);
+                wifi_sync_enter_deep_sleep(sleep_sec);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(INPUT_POLL_INTERVAL_MS));
     }
-#else
-    (void)poll_input_event();
 #endif
 }

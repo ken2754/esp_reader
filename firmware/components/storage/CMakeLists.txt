@@ -1,5 +1,5 @@
 idf_component_register(
     SRCS "storage.c"
     INCLUDE_DIRS "include"
-    REQUIRES kinsoku_layout
+    REQUIRES driver fatfs sdmmc kinsoku_layout
 )

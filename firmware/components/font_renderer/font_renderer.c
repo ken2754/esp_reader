@@ -3,6 +3,13 @@
 
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_log.h"
+#include "esp_partition.h"
+
+static const char *TAG = "font_renderer";
+#endif
+
 void font_renderer_init(font_renderer_t *fr, font_provider_fn provider, void *provider_ctx)
 {
     if (!fr) {
@@ -15,6 +22,66 @@ void font_renderer_init(font_renderer_t *fr, font_provider_fn provider, void *pr
     fr->font_names[FONT_ID_LARGE] = "jp_24_reg";
     fr->provider = provider;
     fr->provider_ctx = provider_ctx;
+}
+
+bool font_renderer_init_from_partition(font_renderer_t *r, const char *partition_label)
+{
+    if (!r) {
+        return false;
+    }
+    font_renderer_init(r, NULL, NULL);
+
+#ifdef ESP_PLATFORM
+    const char *label = (partition_label && partition_label[0] != '\0') ? partition_label : "fonts";
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, 0x40, label);
+    if (!part) {
+        ESP_LOGW(TAG, "Partition '%s' (subtype 0x40) not found; using placeholder glyphs", label);
+        return false;
+    }
+
+    const void *ptr = NULL;
+    esp_partition_mmap_handle_t handle = 0;
+    esp_err_t err = esp_partition_mmap(part, 0, part->size,
+                                       ESP_PARTITION_MMAP_DATA, &ptr, &handle);
+    if (err != ESP_OK || !ptr) {
+        ESP_LOGE(TAG, "esp_partition_mmap('%s') failed: %s", label, esp_err_to_name(err));
+        return false;
+    }
+
+    if (!font_renderer_mount_epdf_buffer(r, (const uint8_t *)ptr, part->size)) {
+        ESP_LOGW(TAG, "Invalid EPDF v1 image in partition '%s'; unmapping", label);
+        esp_partition_munmap(handle);
+        return false;
+    }
+
+    r->mmap_handle = handle;
+    r->mmap_active = true;
+    ESP_LOGI(TAG, "Mounted EPDF v1 fonts from partition '%s' (%lu bytes)",
+             label, (unsigned long)part->size);
+    return true;
+#else
+    (void)partition_label;
+    return false;
+#endif
+}
+
+void font_renderer_deinit(font_renderer_t *r)
+{
+    if (!r) {
+        return;
+    }
+#ifdef ESP_PLATFORM
+    if (r->mmap_active) {
+        esp_partition_munmap(r->mmap_handle);
+        r->mmap_handle = 0;
+        r->mmap_active = false;
+    }
+#endif
+    r->epdf_base = NULL;
+    r->epdf_size = 0;
+    r->entries[FONT_ID_SMALL] = NULL;
+    r->entries[FONT_ID_LARGE] = NULL;
 }
 
 bool font_renderer_mount_epdf_buffer(font_renderer_t *fr,
