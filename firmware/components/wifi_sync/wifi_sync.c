@@ -705,6 +705,11 @@ static bool drive_upload_device_state(const wifi_sync_config_t *cfg,
                             *out_conflict = true;
                         }
                         ESP_LOGW(TAG, "Drive state upload conflict (HTTP 412)");
+                    } else if (status == 404) {
+                        ESP_LOGE(TAG,
+                                 "Drive state upload failed: HTTP 404 (check NVS drv_state_id '%s' "
+                                 "and ensure OAuth2 refresh token uses full 'drive' scope, not 'drive.file')",
+                                 cfg->drive_state_id);
                     } else {
                         ESP_LOGE(TAG, "Drive state upload failed: HTTP %d", status);
                     }
@@ -825,6 +830,11 @@ static bool drive_download_digest(const wifi_sync_config_t *cfg,
                     } else {
                         ESP_LOGE(TAG, "Failed to open %s for write", tmp_path);
                     }
+                } else if (status == 404) {
+                    ESP_LOGE(TAG,
+                             "Drive digest download failed: HTTP 404 (check NVS drv_digest_id '%s' "
+                             "and ensure OAuth2 refresh token uses full 'drive' scope, not 'drive.file')",
+                             cfg->drive_digest_id);
                 } else {
                     ESP_LOGE(TAG, "Drive digest download failed: HTTP %d", status);
                 }

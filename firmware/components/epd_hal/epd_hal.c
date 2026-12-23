@@ -303,18 +303,19 @@ static bool map_to_physical(uint16_t lx, uint16_t ly, bool landscape,
                             uint16_t *px, uint16_t *py)
 {
     if (landscape) {
+        /* Landscape logical 800x480 rotated 90 deg CCW from portrait (no mirroring) */
         if (lx >= EPD_PANEL_WIDTH_PX || ly >= EPD_PANEL_HEIGHT_PX) {
             return false;
         }
         *px = lx;
-        *py = ly;
+        *py = (uint16_t)(EPD_PANEL_HEIGHT_PX - 1u - ly);
     } else {
-        /* Portrait logical 480x800 rotated 90 deg CW onto physical 800x480 */
+        /* Portrait logical 480x800 onto physical 800x480 (verified on SSD1677 panel) */
         if (lx >= EPD_PANEL_HEIGHT_PX || ly >= EPD_PANEL_WIDTH_PX) {
             return false;
         }
         *px = ly;
-        *py = (uint16_t)(EPD_PANEL_HEIGHT_PX - 1u - lx);
+        *py = lx;
     }
     return true;
 }

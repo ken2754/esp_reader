@@ -50,7 +50,8 @@ The device exchanges a long-lived Google OAuth2 **refresh token** for short-live
 1. In [Google Cloud Console](https://console.cloud.google.com/), select your project and enable the **Google Drive API**.
 2. Configure **APIs & Services -> OAuth consent screen** (External, Testing mode; add your Google account under **Test users**).
 3. Go to **APIs & Services -> Credentials -> Create Credentials -> OAuth client ID**, choose **Desktop app**, and copy the **Client ID** (`oauth_cid`) and **Client Secret** (`oauth_csec`).
-4. Obtain a one-time refresh token (`oauth_rtok`) on your PC with scope `https://www.googleapis.com/auth/drive` (or `drive.file` if the files were created by the same app):
+4. Obtain a one-time refresh token (`oauth_rtok`) on your PC with scope `https://www.googleapis.com/auth/drive`:
+   - **Important**: Do **not** use `drive.file` — Google Drive API returns **HTTP 404** under `drive.file` for files created by another OAuth client or batch job (such as the daily digest generator).
    - Open in your browser (replace `YOUR_CLIENT_ID`):
      ```text
      https://accounts.google.com/o/oauth2/v2/auth?client_id=YOUR_CLIENT_ID&redirect_uri=http://localhost&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent

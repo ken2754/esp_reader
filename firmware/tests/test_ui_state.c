@@ -148,8 +148,90 @@ static void test_epd_auto_full_refresh_and_sleep(void)
     ASSERT_EQ(epd.partials_since_full, 1);
 }
 
+static bool is_phys_pixel_black(const epd_hal_t *epd, uint16_t px, uint16_t py)
+{
+    const size_t byte_idx = (size_t)py * (EPD_PANEL_WIDTH_PX / 8u) + (px / 8u);
+    const uint8_t mask = (uint8_t)(0x80u >> (px & 7u));
+    return (epd->framebuffer[byte_idx] & mask) == 0;
+}
+
+static uint32_t count_black_pixels(const epd_hal_t *epd)
+{
+    uint32_t count = 0;
+    for (size_t i = 0; i < sizeof(epd->framebuffer); i++) {
+        uint8_t black_bits = (uint8_t)(~epd->framebuffer[i]);
+        while (black_bits != 0) {
+            count += (black_bits & 1u);
+            black_bits >>= 1u;
+        }
+    }
+    return count;
+}
+
+static void test_epd_coordinate_orientation_mapping(void)
+{
+    epd_hal_t epd;
+    ASSERT_TRUE(epd_hal_init(&epd));
+
+    /* Portrait (landscape = false): logical 480x800 -> phys_X = ly, phys_Y = lx */
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, 0, 0, true, false);
+    ASSERT_TRUE(is_phys_pixel_black(&epd, 0, 0));
+    ASSERT_EQ(count_black_pixels(&epd), 1);
+
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, 1, 0, true, false);
+    ASSERT_TRUE(is_phys_pixel_black(&epd, 0, 1));
+    ASSERT_EQ(count_black_pixels(&epd), 1);
+
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, 0, 1, true, false);
+    ASSERT_TRUE(is_phys_pixel_black(&epd, 1, 0));
+    ASSERT_EQ(count_black_pixels(&epd), 1);
+
+    /* Portrait far corner & out-of-bounds */
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, EPD_PANEL_HEIGHT_PX - 1u, EPD_PANEL_WIDTH_PX - 1u, true, false);
+    ASSERT_TRUE(is_phys_pixel_black(&epd, EPD_PANEL_WIDTH_PX - 1u, EPD_PANEL_HEIGHT_PX - 1u));
+    ASSERT_EQ(count_black_pixels(&epd), 1);
+
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, EPD_PANEL_HEIGHT_PX, 0, true, false);
+    epd_hal_set_pixel(&epd, 0, EPD_PANEL_WIDTH_PX, true, false);
+    ASSERT_EQ(count_black_pixels(&epd), 0);
+
+    /* Landscape (landscape = true): 90 deg CCW from portrait, non-mirrored:
+     * phys_X = lx, phys_Y = EPD_PANEL_HEIGHT_PX - 1 - ly */
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, 0, 0, true, true);
+    ASSERT_TRUE(is_phys_pixel_black(&epd, 0, EPD_PANEL_HEIGHT_PX - 1u));
+    ASSERT_EQ(count_black_pixels(&epd), 1);
+
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, 1, 0, true, true);
+    ASSERT_TRUE(is_phys_pixel_black(&epd, 1, EPD_PANEL_HEIGHT_PX - 1u));
+    ASSERT_EQ(count_black_pixels(&epd), 1);
+
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, 0, 1, true, true);
+    ASSERT_TRUE(is_phys_pixel_black(&epd, 0, EPD_PANEL_HEIGHT_PX - 2u));
+    ASSERT_EQ(count_black_pixels(&epd), 1);
+
+    /* Landscape far corner & out-of-bounds */
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, EPD_PANEL_WIDTH_PX - 1u, EPD_PANEL_HEIGHT_PX - 1u, true, true);
+    ASSERT_TRUE(is_phys_pixel_black(&epd, EPD_PANEL_WIDTH_PX - 1u, 0));
+    ASSERT_EQ(count_black_pixels(&epd), 1);
+
+    epd_hal_clear(&epd, true);
+    epd_hal_set_pixel(&epd, EPD_PANEL_WIDTH_PX, 0, true, true);
+    epd_hal_set_pixel(&epd, 0, EPD_PANEL_HEIGHT_PX, true, true);
+    ASSERT_EQ(count_black_pixels(&epd), 0);
+}
+
 void run_ui_state_tests(void)
 {
     RUN_TEST(test_ui_state_transitions_and_star_partial_refresh);
     RUN_TEST(test_epd_auto_full_refresh_and_sleep);
+    RUN_TEST(test_epd_coordinate_orientation_mapping);
 }
