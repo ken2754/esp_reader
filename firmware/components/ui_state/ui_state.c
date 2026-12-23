@@ -1,0 +1,343 @@
+#include "ui_state.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static bool is_landscape(const ui_ctx_t *ui)
+{
+    return ui && ui->state && ui->state->pref_orient == LAYOUT_ORIENT_LANDSCAPE;
+}
+
+static font_id_t active_font_id(const ui_ctx_t *ui)
+{
+    return (ui && ui->state && ui->state->pref_font_scale == 2) ? FONT_ID_LARGE : FONT_ID_SMALL;
+}
+
+static uint16_t viewport_w(const ui_ctx_t *ui)
+{
+    return is_landscape(ui) ? ui->metrics.panel_long_px : ui->metrics.panel_short_px;
+}
+
+static uint16_t viewport_h(const ui_ctx_t *ui)
+{
+    return is_landscape(ui) ? ui->metrics.panel_short_px : ui->metrics.panel_long_px;
+}
+
+static void draw_star_badge(ui_ctx_t *ui, epd_rect_t rect, bool starred)
+{
+    bool land = is_landscape(ui);
+    /* Clear badge region to white first */
+    epd_hal_fill_rect(ui->epd, rect, false, land);
+    if (starred) {
+        /* Filled 1bpp star badge */
+        epd_rect_t inner = {
+            (uint16_t)(rect.x + 2),
+            (uint16_t)(rect.y + 2),
+            (uint16_t)(rect.w > 4 ? rect.w - 4 : rect.w),
+            (uint16_t)(rect.h > 4 ? rect.h - 4 : rect.h)
+        };
+        epd_hal_fill_rect(ui->epd, inner, true, land);
+    } else {
+        /* Hollow 1bpp outline badge */
+        epd_rect_t top    = { rect.x, rect.y, rect.w, 2 };
+        epd_rect_t bottom = { rect.x, (uint16_t)(rect.y + rect.h - 2), rect.w, 2 };
+        epd_rect_t left   = { rect.x, rect.y, 2, rect.h };
+        epd_rect_t right  = { (uint16_t)(rect.x + rect.w - 2), rect.y, 2, rect.h };
+        epd_hal_fill_rect(ui->epd, top, true, land);
+        epd_hal_fill_rect(ui->epd, bottom, true, land);
+        epd_hal_fill_rect(ui->epd, left, true, land);
+        epd_hal_fill_rect(ui->epd, right, true, land);
+    }
+}
+
+epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui)
+{
+    const uint16_t vw = viewport_w(ui);
+    if (ui->screen == UI_SCREEN_READER) {
+        /* Top-right header star badge, 8-pixel aligned for SSD1677 partial refresh */
+        epd_rect_t r = {
+            (uint16_t)((vw - 40u) & ~7u),
+            4u,
+            24u,
+            24u
+        };
+        return r;
+    }
+
+    /* List screen: star badge on the currently selected row */
+    const uint16_t row_h = (active_font_id(ui) == FONT_ID_LARGE) ? 56u : 44u;
+    const uint16_t header_h = ui->metrics.header_h_px;
+    const uint16_t max_rows = (uint16_t)((viewport_h(ui) - header_h - ui->metrics.footer_h_px) / row_h);
+    const size_t visible_row = (max_rows > 0) ? (ui->selected_index % max_rows) : 0;
+    epd_rect_t r = {
+        (uint16_t)((vw - 40u) & ~7u),
+        (uint16_t)(header_h + visible_row * row_h + 8u),
+        24u,
+        24u
+    };
+    return r;
+}
+
+static bool ensure_reader_layout(ui_ctx_t *ui)
+{
+    if (!ui->digest || ui->digest->article_count == 0 ||
+        ui->selected_index >= ui->digest->article_count) {
+        return false;
+    }
+
+    const digest_article_t *art = &ui->digest->articles[ui->selected_index];
+    layout_article_view_t view = {
+        .article_id = art->id,
+        .title = art->title,
+        .lead = art->lead,
+        .paragraphs = (const char *const *)art->paragraphs,
+        .paragraph_count = art->paragraph_count,
+    };
+
+    font_measure_ctx_t mctx = {
+        .fr = ui->font,
+        .font_id = active_font_id(ui),
+    };
+    layout_metrics_t metrics = ui->metrics;
+    metrics.measure = font_renderer_measure_cb;
+    metrics.measure_ctx = &mctx;
+
+    bool ok = layout_paginate_article(ui->layout_cache,
+                                      &view,
+                                      ui->digest->revision,
+                                      ui->state->pref_orient,
+                                      device_state_layout_font(ui->state),
+                                      &metrics);
+    if (ok && ui->current_page >= ui->layout_cache->page_count) {
+        ui->current_page = ui->layout_cache->page_count - 1u;
+    }
+    return ok;
+}
+
+static void render_list_screen(ui_ctx_t *ui)
+{
+    const bool land = is_landscape(ui);
+    const font_id_t fid = active_font_id(ui);
+    const uint16_t vw = viewport_w(ui);
+    const uint16_t vh = viewport_h(ui);
+
+    epd_hal_clear(ui->epd, true);
+
+    /* Header bar */
+    const char *edition = (ui->digest && ui->digest->edition[0]) ? ui->digest->edition : "NO DIGEST";
+    font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
+                             ui->metrics.margin_x_px, 8, edition, strlen(edition), land);
+    epd_rect_t sep = { 0, (uint16_t)(ui->metrics.header_h_px - 2u), vw, 2 };
+    epd_hal_fill_rect(ui->epd, sep, true, land);
+
+    if (!ui->digest || ui->digest->article_count == 0) {
+        return;
+    }
+
+    const uint16_t row_h = (fid == FONT_ID_LARGE) ? 56u : 44u;
+    const uint16_t avail_h = (uint16_t)(vh - ui->metrics.header_h_px - ui->metrics.footer_h_px);
+    const size_t per_page = (row_h > 0) ? (size_t)(avail_h / row_h) : 1u;
+    const size_t page_start = (per_page > 0) ? ((ui->selected_index / per_page) * per_page) : 0;
+
+    for (size_t r = 0; r < per_page && (page_start + r) < ui->digest->article_count; r++) {
+        const size_t idx = page_start + r;
+        const digest_article_t *art = &ui->digest->articles[idx];
+        const uint16_t row_y = (uint16_t)(ui->metrics.header_h_px + r * row_h);
+
+        /* Selection indicator bar on left */
+        if (idx == ui->selected_index) {
+            epd_rect_t cursor = { 4, (uint16_t)(row_y + 6), 6, (uint16_t)(row_h - 12) };
+            epd_hal_fill_rect(ui->epd, cursor, true, land);
+        }
+
+        if (art->title) {
+            font_renderer_draw_slice(ui->font, ui->epd, fid,
+                                     ui->metrics.margin_x_px, (uint16_t)(row_y + 8),
+                                     art->title, strlen(art->title), land);
+        }
+
+        epd_rect_t badge = { (uint16_t)((vw - 40u) & ~7u), (uint16_t)(row_y + 8u), 24u, 24u };
+        draw_star_badge(ui, badge, device_state_is_starred(ui->state, art->id));
+    }
+}
+
+static void render_reader_screen(ui_ctx_t *ui)
+{
+    const bool land = is_landscape(ui);
+    const font_id_t fid = active_font_id(ui);
+    const uint16_t vw = viewport_w(ui);
+    const uint16_t vh = viewport_h(ui);
+
+    epd_hal_clear(ui->epd, true);
+
+    if (!ensure_reader_layout(ui)) {
+        return;
+    }
+
+    const digest_article_t *art = &ui->digest->articles[ui->selected_index];
+
+    /* Header: source + Star badge */
+    if (art->source) {
+        font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
+                                 ui->metrics.margin_x_px, 8,
+                                 art->source, strlen(art->source), land);
+    }
+    draw_star_badge(ui, ui_star_badge_rect(ui), device_state_is_starred(ui->state, art->id));
+    epd_rect_t sep = { 0, (uint16_t)(ui->metrics.header_h_px - 2u), vw, 2 };
+    epd_hal_fill_rect(ui->epd, sep, true, land);
+
+    /* Render paginated lines for current_page */
+    const layout_page_t *page = &ui->layout_cache->pages[ui->current_page];
+    for (uint16_t i = 0; i < page->line_count; i++) {
+        const layout_line_t *ln = &ui->layout_cache->lines[page->first_line + i];
+        const char *src_text = NULL;
+        if (ln->kind == LAYOUT_BLOCK_TITLE) {
+            src_text = art->title;
+        } else if (ln->kind == LAYOUT_BLOCK_LEAD) {
+            src_text = art->lead;
+        } else if (ln->kind == LAYOUT_BLOCK_PARAGRAPH && ln->paragraph_index < art->paragraph_count) {
+            src_text = art->paragraphs[ln->paragraph_index];
+        }
+        if (src_text && ln->byte_len > 0) {
+            font_renderer_draw_slice(ui->font, ui->epd, fid,
+                                     ui->metrics.margin_x_px,
+                                     (uint16_t)(ui->metrics.header_h_px + ln->y_px),
+                                     src_text + ln->byte_offset, ln->byte_len, land);
+        }
+    }
+
+    /* Footer: page indicator */
+    char footer[32];
+    snprintf(footer, sizeof(footer), "%u/%u",
+             (unsigned)(ui->current_page + 1u),
+             (unsigned)ui->layout_cache->page_count);
+    font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
+                             ui->metrics.margin_x_px,
+                             (uint16_t)(vh - ui->metrics.footer_h_px + 6u),
+                             footer, strlen(footer), land);
+}
+
+bool ui_render(ui_ctx_t *ui, epd_refresh_mode_t mode)
+{
+    if (!ui || !ui->epd || !ui->state || !ui->font || !ui->layout_cache) {
+        return false;
+    }
+    if (ui->screen == UI_SCREEN_READER) {
+        render_reader_screen(ui);
+    } else {
+        render_list_screen(ui);
+    }
+    return epd_hal_flush(ui->epd, mode);
+}
+
+bool ui_init(ui_ctx_t *ui,
+             const digest_doc_t *digest,
+             device_state_t *state,
+             epd_hal_t *epd,
+             font_renderer_t *font,
+             layout_cache_t *layout_cache)
+{
+    if (!ui || !state || !epd || !font || !layout_cache) {
+        return false;
+    }
+    memset(ui, 0, sizeof(*ui));
+    ui->screen = UI_SCREEN_LIST;
+    ui->selected_index = 0;
+    ui->current_page = 0;
+    ui->digest = digest;
+    ui->state = state;
+    ui->epd = epd;
+    ui->font = font;
+    ui->layout_cache = layout_cache;
+    ui->metrics = layout_default_metrics(EPD_PANEL_SHORT_PX, EPD_PANEL_LONG_PX);
+
+    return ui_render(ui, EPD_REFRESH_FULL);
+}
+
+bool ui_handle_event(ui_ctx_t *ui, ui_event_t ev)
+{
+    if (!ui || !ui->state || !ui->epd || !ui->layout_cache) {
+        return false;
+    }
+
+    const size_t count = ui->digest ? ui->digest->article_count : 0;
+
+    switch (ev) {
+    case UI_EV_NEXT:
+        if (ui->screen == UI_SCREEN_LIST) {
+            if (count == 0 || ui->selected_index + 1 >= count) {
+                return false;
+            }
+            ui->selected_index++;
+            return ui_render(ui, EPD_REFRESH_FAST);
+        } else {
+            if (!ensure_reader_layout(ui) || ui->current_page + 1 >= ui->layout_cache->page_count) {
+                return false;
+            }
+            ui->current_page++;
+            return ui_render(ui, EPD_REFRESH_FAST);
+        }
+
+    case UI_EV_PREV:
+        if (ui->screen == UI_SCREEN_LIST) {
+            if (ui->selected_index == 0) {
+                return false;
+            }
+            ui->selected_index--;
+            return ui_render(ui, EPD_REFRESH_FAST);
+        } else {
+            if (ui->current_page == 0) {
+                return false;
+            }
+            ui->current_page--;
+            return ui_render(ui, EPD_REFRESH_FAST);
+        }
+
+    case UI_EV_SELECT:
+        if (ui->screen == UI_SCREEN_LIST && count > 0 && ui->selected_index < count) {
+            ui->screen = UI_SCREEN_READER;
+            ui->current_page = 0;
+            device_state_mark_read(ui->state, ui->digest->articles[ui->selected_index].id);
+            return ui_render(ui, EPD_REFRESH_FAST);
+        }
+        return false;
+
+    case UI_EV_BACK:
+        if (ui->screen == UI_SCREEN_READER) {
+            ui->screen = UI_SCREEN_LIST;
+            return ui_render(ui, EPD_REFRESH_FAST);
+        }
+        return false;
+
+    case UI_EV_STAR:
+        if (count > 0 && ui->selected_index < count) {
+            const char *art_id = ui->digest->articles[ui->selected_index].id;
+            bool now_starred = device_state_toggle_star(ui->state, art_id);
+            /* Immediate local partial/region refresh (~0.6s) — no full screen flash! */
+            epd_rect_t badge = ui_star_badge_rect(ui);
+            draw_star_badge(ui, badge, now_starred);
+            return epd_hal_flush_region(ui->epd, badge, is_landscape(ui));
+        }
+        return false;
+
+    case UI_EV_TOGGLE_ORIENT:
+        ui->state->pref_orient = (ui->state->pref_orient == LAYOUT_ORIENT_PORTRAIT)
+                                     ? LAYOUT_ORIENT_LANDSCAPE
+                                     : LAYOUT_ORIENT_PORTRAIT;
+        ui->state->device_revision++;
+        ui->state->dirty = true;
+        layout_cache_invalidate(ui->layout_cache);
+        return ui_render(ui, EPD_REFRESH_FULL);
+
+    case UI_EV_TOGGLE_FONT:
+        ui->state->pref_font_scale = (ui->state->pref_font_scale == 2) ? 1 : 2;
+        ui->state->device_revision++;
+        ui->state->dirty = true;
+        layout_cache_invalidate(ui->layout_cache);
+        return ui_render(ui, EPD_REFRESH_FAST);
+
+    case UI_EV_NONE:
+    default:
+        return false;
+    }
+}

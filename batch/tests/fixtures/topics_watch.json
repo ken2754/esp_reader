@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "updated_at": "2026-12-22T04:30:00Z",
+  "last_device_revision": 3,
+  "max_active_topics": 12,
+  "max_new_per_run": 3,
+  "topics": [
+    {
+      "topic": "legacy_topic",
+      "label": "legacy topic",
+      "status": "active",
+      "weight": 0.7,
+      "source_article_ids": [
+        "art_prev_old_02"
+      ],
+      "promoted_at": "2026-12-21T04:30:00Z",
+      "last_boosted_at": "2026-12-21T04:30:00Z",
+      "removed_at": null
+    }
+  ]
+}

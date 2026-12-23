@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Embedded &amp; Cloud Atom Fixture</title>
+  <id>urn:example:atom:feed:1</id>
+  <updated>2026-12-23T00:00:00Z</updated>
+  <entry>
+    <title>ESP-IDF 5.4 Improves Deep Sleep Wi-Fi Resume Latency</title>
+    <id>urn:example:entry:espidf-54</id>
+    <link rel="alternate" href="https://example.com/dev/esp-idf-54-deep-sleep" />
+    <updated>2026-12-22T22:15:00Z</updated>
+    <category term="esp32" />
+    <category term="embedded" />
+    <summary>ESP-IDF 5.4 reduces Wi-Fi association time after deep sleep wakeups on ESP32-S3 boards. Nightly batch sync devices can now download JSON digests in under 3 seconds.</summary>
+  </entry>
+  <entry>
+    <title>Cloud Run Jobs Adds Faster Cold Start for Python 3.12 Containers</title>
+    <id>urn:example:entry:cloudrun-py312</id>
+    <link rel="alternate" href="https://example.com/cloud/run-jobs-py312" />
+    <updated>2026-12-22T20:00:00Z</updated>
+    <category term="cloud-run" />
+    <category term="python" />
+    <summary>Stateless nightly batch jobs built on slim Python 3.12 images now start up faster and require less memory overhead.</summary>
+  </entry>
+</feed>

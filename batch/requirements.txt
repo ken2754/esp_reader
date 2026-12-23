@@ -1,0 +1,7 @@
+# Minimal dependencies for the stateless Cloud Run Jobs batch pipeline.
+# Offline --dry-run mode and unit tests run with Python 3.12 stdlib + pydantic.
+google-genai>=3.8.0
+google-api-python-client>=2.150.0
+google-auth>=2.35.0
+pydantic>=2.10.0
+jsonschema>=4.23.0

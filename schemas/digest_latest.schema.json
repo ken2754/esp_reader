@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://epaper-news-reader.local/schemas/digest_latest.schema.json",
+  "title": "DigestLatest",
+  "description": "Cloud-to-Device daily digest payload containing text-only logical article blocks (no images). Designed for minimal cJSON parsing on ESP32-S3.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "edition",
+    "generated_at",
+    "revision",
+    "articles"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Contract version. Must be 1."
+    },
+    "edition": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 64,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9_]+)?$",
+      "description": "Edition identifier, e.g. '2026-12-23-morning'."
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 UTC timestamp when the digest was generated."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonically increasing digest revision number for optimistic concurrency and cache invalidation."
+    },
+    "articles": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 50,
+      "description": "Ordered list of text-only logical article blocks.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "channel",
+          "source",
+          "title",
+          "lead",
+          "paragraphs",
+          "url",
+          "tags",
+          "edition"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9_-]+$",
+            "description": "Stable unique article identifier referenced by device_state.starred_ids and read_ids."
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "news",
+              "dev_changelog",
+              "longform",
+              "field_notes"
+            ],
+            "description": "Content channel. MVP uses 'news'; extensible to 'dev_changelog', 'longform', and 'field_notes'."
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Human-readable publisher or feed name."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Plain-text article headline."
+          },
+          "lead": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Short 1-2 sentence plain-text summary for list triage and reader header."
+          },
+          "paragraphs": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 30,
+            "description": "Plain-text body paragraphs for edge-side Kinsoku layout and pagination. No HTML or images.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://",
+            "maxLength": 1024,
+            "description": "Canonical source article URL."
+          },
+          "tags": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Normalized lowercase topic tags used by the cloud star-to-topic loop.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48,
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            }
+          },
+          "edition": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 64,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9_]+)?$",
+            "description": "Edition identifier matching top-level edition so each article block is self-describing."
+          }
+        }
+      }
+    }
+  }
+}

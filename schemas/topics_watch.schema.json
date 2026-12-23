@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://epaper-news-reader.local/schemas/topics_watch.schema.json",
+  "title": "TopicsWatch",
+  "description": "Cloud-side topic watch list derived from device_state.starred_ids with bounded expansion, decay, and immediate unstar demotion/removal.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "revision",
+    "updated_at",
+    "last_device_revision",
+    "max_active_topics",
+    "max_new_per_run",
+    "topics"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Contract version. Must be 1."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonically increasing revision number for optimistic concurrency against Google Drive."
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 UTC timestamp of the last topic-loop update."
+    },
+    "last_device_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Last device_state.device_revision incorporated into this topic watch list."
+    },
+    "max_active_topics": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "description": "Hard cap on the number of topics with status 'active' (bounded expansion)."
+    },
+    "max_new_per_run": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "description": "Hard cap on how many new topics may be promoted in a single batch run."
+    },
+    "topics": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 100,
+      "description": "Tracked topics with status, bounded weight, and provenance.",
+      "items": {
+        "type": "object",
+        "required": [
+          "topic",
+          "label",
+          "status",
+          "weight",
+          "source_article_ids",
+          "promoted_at",
+          "last_boosted_at",
+          "removed_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "description": "Normalized lowercase topic slug matching digest article tags."
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Human-readable topic label (Japanese or English)."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "decayed",
+              "removed"
+            ],
+            "description": "'active' boosts fetcher/ranker; 'decayed' aged out; 'removed' immediately stopped because backing stars were removed."
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "description": "Boost weight in [0.0, 1.0]. Must be 0.0 when status is 'removed'."
+          },
+          "source_article_ids": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 50,
+            "uniqueItems": true,
+            "description": "Currently starred article IDs backing this topic. Empty when all backing stars have been removed.",
+            "items": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 64,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            }
+          },
+          "promoted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC 3339 UTC timestamp when the topic was first promoted."
+          },
+          "last_boosted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC 3339 UTC timestamp of the most recent star boost."
+          },
+          "removed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "RFC 3339 UTC timestamp when unstarred/removed, or null when active/decayed."
+          }
+        }
+      }
+    }
+  }
+}

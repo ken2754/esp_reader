@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://epaper-news-reader.local/schemas/device_state.schema.json",
+  "title": "DeviceState",
+  "description": "Device-to-Cloud reading state, stars, display preferences, and optimistic concurrency metadata.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "edition",
+    "device_revision",
+    "base_revision",
+    "updated_at",
+    "starred_ids",
+    "read_ids",
+    "pref_orient",
+    "pref_font_scale"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Contract version. Must be 1."
+    },
+    "edition": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 64,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9_]+)?$",
+      "description": "Digest edition currently loaded on the device."
+    },
+    "device_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Monotonically incremented by the device on every persisted state mutation."
+    },
+    "base_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Last cloud-synced device_revision baseline observed before local mutations; used for optimistic concurrency."
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 UTC timestamp of the last local state mutation."
+    },
+    "starred_ids": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 200,
+      "uniqueItems": true,
+      "description": "Currently starred article IDs. Removing an ID immediately stops cloud topic boosting on the next batch run.",
+      "items": {
+        "type": "string",
+        "minLength": 4,
+        "maxLength": 64,
+        "pattern": "^[a-zA-Z0-9_-]+$"
+      }
+    },
+    "read_ids": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 500,
+      "uniqueItems": true,
+      "description": "Article IDs marked as read on the device.",
+      "items": {
+        "type": "string",
+        "minLength": 4,
+        "maxLength": 64,
+        "pattern": "^[a-zA-Z0-9_-]+$"
+      }
+    },
+    "pref_orient": {
+      "type": "string",
+      "enum": [
+        "portrait",
+        "landscape"
+      ],
+      "description": "Active display orientation. Changing this invalidates the on-device layout cache."
+    },
+    "pref_font_scale": {
+      "type": "integer",
+      "enum": [
+        1,
+        2
+      ],
+      "description": "Discrete local bitmap font size: 1 = standard (compact), 2 = large. Changing this invalidates the on-device layout cache."
+    }
+  }
+}

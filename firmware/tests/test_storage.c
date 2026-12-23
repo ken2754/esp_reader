@@ -1,0 +1,89 @@
+#include "test_harness.h"
+#include "storage.h"
+
+static void test_parse_schema_examples_and_cache_invalidation(void)
+{
+    /* Pre-populate a valid layout cache to verify digest load invalidates it */
+    layout_cache_t cache;
+    layout_cache_init(&cache);
+    cache.valid = true;
+
+    digest_doc_t digest;
+    digest_doc_init(&digest);
+
+    /* Load the real contract example created by @schemas-arch */
+    ASSERT_TRUE(storage_load_digest_file(
+        "../../schemas/examples/digest_latest.example.json", &digest, &cache));
+    ASSERT_TRUE(!cache.valid); /* Must be invalidated on new digest load */
+    ASSERT_EQ(digest.schema_version, 1);
+    ASSERT_TRUE(digest.revision >= 1);
+    ASSERT_TRUE(digest.article_count >= 1);
+    ASSERT_TRUE(digest.articles[0].id[0] != '\0');
+    ASSERT_TRUE(digest.articles[0].title != NULL);
+    ASSERT_TRUE(digest.articles[0].paragraph_count >= 1);
+
+    device_state_t st;
+    device_state_init_default(&st);
+    ASSERT_TRUE(storage_load_state_file(
+        "../../schemas/examples/device_state.example.json", &st));
+    ASSERT_EQ(st.schema_version, 1);
+    ASSERT_TRUE(st.edition[0] != '\0');
+    ASSERT_TRUE(st.pref_font_scale == 1 || st.pref_font_scale == 2);
+    ASSERT_TRUE(!st.dirty);
+
+    /* Mutate state (toggle star + flip orientation) and round-trip serialize -> parse */
+    const char *first_id = digest.articles[0].id;
+    bool was_starred = device_state_is_starred(&st, first_id);
+    bool now_starred = device_state_toggle_star(&st, first_id);
+    ASSERT_EQ(now_starred, !was_starred);
+    ASSERT_TRUE(st.dirty);
+
+    char out_json[8192];
+    size_t written = storage_serialize_device_state_json(&st, out_json, sizeof(out_json));
+    ASSERT_TRUE(written > 0);
+
+    device_state_t roundtrip;
+    device_state_init_default(&roundtrip);
+    ASSERT_TRUE(storage_parse_device_state_json(out_json, written, &roundtrip));
+    ASSERT_EQ(roundtrip.schema_version, st.schema_version);
+    ASSERT_STR_EQ(roundtrip.edition, st.edition);
+    ASSERT_EQ(roundtrip.device_revision, st.device_revision);
+    ASSERT_EQ(roundtrip.base_revision, st.base_revision);
+    ASSERT_EQ(roundtrip.starred_count, st.starred_count);
+    ASSERT_EQ(roundtrip.read_count, st.read_count);
+    ASSERT_EQ(roundtrip.pref_orient, st.pref_orient);
+    ASSERT_EQ(roundtrip.pref_font_scale, st.pref_font_scale);
+    ASSERT_EQ(device_state_is_starred(&roundtrip, first_id), now_starred);
+
+    digest_doc_free(&digest);
+}
+
+static void test_reject_invalid_digest_and_images(void)
+{
+    digest_doc_t digest;
+    digest_doc_init(&digest);
+
+    /* Reject image_url field (hard constraint: text-only, no images) */
+    const char *with_image =
+        "{\"schema_version\":1,\"edition\":\"2026-12-23-morning\","
+        "\"generated_at\":\"2026-12-23T06:00:00Z\",\"revision\":1,"
+        "\"articles\":[{\"id\":\"art_1234\",\"channel\":\"news\",\"source\":\"S\","
+        "\"title\":\"T\",\"lead\":\"L\",\"paragraphs\":[\"P\"],"
+        "\"url\":\"https://example.com\",\"tags\":[\"t\"],\"edition\":\"2026-12-23-morning\","
+        "\"image_url\":\"https://example.com/a.jpg\"}]}";
+    ASSERT_TRUE(!storage_parse_digest_json(with_image, strlen(with_image), &digest, NULL));
+
+    /* Reject unsupported schema_version */
+    const char *bad_ver =
+        "{\"schema_version\":99,\"edition\":\"2026-12-23-morning\","
+        "\"generated_at\":\"2026-12-23T06:00:00Z\",\"revision\":1,\"articles\":[]}";
+    ASSERT_TRUE(!storage_parse_digest_json(bad_ver, strlen(bad_ver), &digest, NULL));
+
+    digest_doc_free(&digest);
+}
+
+void run_storage_tests(void)
+{
+    RUN_TEST(test_parse_schema_examples_and_cache_invalidation);
+    RUN_TEST(test_reject_invalid_digest_and_images);
+}

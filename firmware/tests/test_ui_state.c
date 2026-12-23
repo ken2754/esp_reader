@@ -1,0 +1,119 @@
+#include "test_harness.h"
+#include "epd_hal.h"
+#include "font_renderer.h"
+#include "layout_engine.h"
+#include "storage.h"
+#include "ui_state.h"
+
+static const char *SAMPLE_DIGEST_JSON =
+"{\n"
+"  \"schema_version\": 1,\n"
+"  \"edition\": \"2026-12-23-morning\",\n"
+"  \"generated_at\": \"2026-12-23T06:00:00Z\",\n"
+"  \"revision\": 3,\n"
+"  \"articles\": [\n"
+"    {\n"
+"      \"id\": \"news_0001\",\n"
+"      \"channel\": \"news\",\n"
+"      \"source\": \"Tech JP\",\n"
+"      \"title\": \"ESP32-S3電子ペーパー新ファームウェア公開\",\n"
+"      \"lead\": \"1bpp専用設計により高速な部分書き換えを実現しました。\",\n"
+"      \"paragraphs\": [\n"
+"        \"第一段落：夜間にWi-Fiで最新ダイジェストを同期し、日中は完全オフラインで快適に閲覧できます。\",\n"
+"        \"第二段落：スターを付けた記事は次回のバッチ実行でトピック監視に反映されます。\",\n"
+"        \"第三段落：縦横切替や文字サイズ変更も端末内で瞬時に再レイアウトされます。\"\n"
+"      ],\n"
+"      \"url\": \"https://example.com/news/1\",\n"
+"      \"tags\": [\"esp32\", \"epaper\"],\n"
+"      \"edition\": \"2026-12-23-morning\"\n"
+"    },\n"
+"    {\n"
+"      \"id\": \"news_0002\",\n"
+"      \"channel\": \"news\",\n"
+"      \"source\": \"Cloud Weekly\",\n"
+"      \"title\": \"Cloud Run Jobsで軽量バッチ処理\",\n"
+"      \"lead\": \"Google Drive上のJSONだけでステートレスに運用する構成です。\",\n"
+"      \"paragraphs\": [\n"
+"        \"データベースを持たず、JSONファイルのみで同期を完結させます。\"\n"
+"      ],\n"
+"      \"url\": \"https://example.com/news/2\",\n"
+"      \"tags\": [\"cloud-run\"],\n"
+"      \"edition\": \"2026-12-23-morning\"\n"
+"    }\n"
+"  ]\n"
+"}\n";
+
+static void test_ui_state_transitions_and_star_partial_refresh(void)
+{
+    digest_doc_t digest;
+    digest_doc_init(&digest);
+    layout_cache_t cache;
+    layout_cache_init(&cache);
+    device_state_t state;
+    device_state_init_default(&state);
+    epd_hal_t epd;
+    font_renderer_t font;
+
+    ASSERT_TRUE(epd_hal_init(&epd));
+    font_renderer_init(&font, NULL, NULL);
+    ASSERT_TRUE(storage_parse_digest_json(SAMPLE_DIGEST_JSON, strlen(SAMPLE_DIGEST_JSON),
+                                          &digest, &cache));
+
+    ui_ctx_t ui;
+    ASSERT_TRUE(ui_init(&ui, &digest, &state, &epd, &font, &cache));
+    ASSERT_EQ(ui.screen, UI_SCREEN_LIST);
+    ASSERT_EQ(ui.selected_index, 0);
+    ASSERT_EQ(epd.full_refresh_count, 1);
+
+    /* Move selection down in List */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_NEXT));
+    ASSERT_EQ(ui.selected_index, 1);
+
+    /* Star toggle in List -> immediate partial/region refresh, NO full refresh */
+    uint32_t full_before = epd.full_refresh_count;
+    uint32_t partial_before = epd.partial_refresh_count;
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_STAR));
+    ASSERT_EQ(epd.full_refresh_count, full_before);
+    ASSERT_EQ(epd.partial_refresh_count, partial_before + 1);
+    ASSERT_TRUE(epd.last_partial_rect.w > 0 && epd.last_partial_rect.h > 0);
+    ASSERT_EQ(epd.last_partial_rect.x % 8u, 0);
+    ASSERT_TRUE(device_state_is_starred(&state, "news_0002"));
+    ASSERT_TRUE(state.dirty);
+
+    /* Open article in Reader -> marks read, paginates */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_EQ(ui.screen, UI_SCREEN_READER);
+    ASSERT_TRUE(device_state_is_read(&state, "news_0002"));
+    ASSERT_TRUE(cache.valid);
+    ASSERT_EQ(cache.recompute_count, 1);
+
+    /* Unstar in Reader -> immediate partial refresh, removes from starred_ids */
+    partial_before = epd.partial_refresh_count;
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_STAR));
+    ASSERT_EQ(epd.partial_refresh_count, partial_before + 1);
+    ASSERT_TRUE(!device_state_is_starred(&state, "news_0002"));
+    ASSERT_TRUE(state.dirty);
+
+    /* Toggle orientation -> flips portrait->landscape, invalidates & recomputes layout */
+    ASSERT_EQ(state.pref_orient, LAYOUT_ORIENT_PORTRAIT);
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_TOGGLE_ORIENT));
+    ASSERT_EQ(state.pref_orient, LAYOUT_ORIENT_LANDSCAPE);
+    ASSERT_EQ(cache.recompute_count, 2);
+
+    /* Toggle font size -> flips 1->2, invalidates & recomputes layout */
+    ASSERT_EQ(state.pref_font_scale, 1);
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_TOGGLE_FONT));
+    ASSERT_EQ(state.pref_font_scale, 2);
+    ASSERT_EQ(cache.recompute_count, 3);
+
+    /* Back to List */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_BACK));
+    ASSERT_EQ(ui.screen, UI_SCREEN_LIST);
+
+    digest_doc_free(&digest);
+}
+
+void run_ui_state_tests(void)
+{
+    RUN_TEST(test_ui_state_transitions_and_star_partial_refresh);
+}

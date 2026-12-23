@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "edition": "2026-12-23-morning",
+  "device_revision": 7,
+  "base_revision": 5,
+  "updated_at": "2026-12-23T08:15:30Z",
+  "starred_ids": [
+    "20261223-news-001",
+    "20261223-news-002"
+  ],
+  "read_ids": [
+    "20261223-news-001",
+    "20261223-news-002",
+    "20261223-news-003"
+  ],
+  "pref_orient": "portrait",
+  "pref_font_scale": 1
+}

@@ -1,0 +1,76 @@
+#ifndef EPAPER_UI_STATE_H
+#define EPAPER_UI_STATE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "epd_hal.h"
+#include "font_renderer.h"
+#include "layout_engine.h"
+#include "news_models.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    UI_SCREEN_LIST   = 0, /**< Fast triage article list */
+    UI_SCREEN_READER = 1  /**< Paginated article reader */
+} ui_screen_t;
+
+typedef enum {
+    UI_EV_NONE = 0,
+    UI_EV_NEXT,          /**< Next item (List) or next page (Reader) */
+    UI_EV_PREV,          /**< Previous item (List) or previous page (Reader) */
+    UI_EV_SELECT,        /**< Open selected article in Reader */
+    UI_EV_BACK,          /**< Return from Reader to List */
+    UI_EV_STAR,          /**< Toggle Star with immediate partial/region EPD feedback */
+    UI_EV_TOGGLE_ORIENT, /**< Toggle Portrait <-> Landscape (invalidates layout cache) */
+    UI_EV_TOGGLE_FONT    /**< Toggle Font Scale 1 <-> 2 (invalidates layout cache) */
+} ui_event_t;
+
+typedef struct {
+    ui_screen_t screen;
+    size_t selected_index;
+    size_t current_page;
+
+    const digest_doc_t *digest;
+    device_state_t *state;
+    epd_hal_t *epd;
+    font_renderer_t *font;
+    layout_cache_t *layout_cache;
+    layout_metrics_t metrics;
+} ui_ctx_t;
+
+/**
+ * Initialize UI state machine and perform initial list render.
+ */
+bool ui_init(ui_ctx_t *ui,
+             const digest_doc_t *digest,
+             device_state_t *state,
+             epd_hal_t *epd,
+             font_renderer_t *font,
+             layout_cache_t *layout_cache);
+
+/**
+ * Process a logical user input event.
+ * Returns true if the event caused a state/UI update.
+ */
+bool ui_handle_event(ui_ctx_t *ui, ui_event_t ev);
+
+/**
+ * Render the active screen into the 1bpp framebuffer and flush the EPD.
+ */
+bool ui_render(ui_ctx_t *ui, epd_refresh_mode_t mode);
+
+/**
+ * Compute the Star icon badge rectangle for partial/region refresh in the
+ * current screen and orientation.
+ */
+epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* EPAPER_UI_STATE_H */

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "edition": "2026-12-22-morning",
+  "device_revision": 4,
+  "base_revision": 3,
+  "updated_at": "2026-12-22T14:30:00Z",
+  "starred_ids": [
+    "art_prev_epaper_01"
+  ],
+  "read_ids": [
+    "art_prev_epaper_01",
+    "art_prev_old_02"
+  ],
+  "pref_orient": "portrait",
+  "pref_font_scale": 1
+}

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "revision": 4,
+  "updated_at": "2026-12-23T09:00:00Z",
+  "last_device_revision": 7,
+  "max_active_topics": 12,
+  "max_new_per_run": 3,
+  "topics": [
+    {
+      "topic": "esp32",
+      "label": "ESP32 / 低消費電力マイコン",
+      "status": "active",
+      "weight": 0.85,
+      "source_article_ids": [
+        "20261223-news-001"
+      ],
+      "promoted_at": "2026-12-23T09:00:00Z",
+      "last_boosted_at": "2026-12-23T09:00:00Z",
+      "removed_at": null
+    },
+    {
+      "topic": "epaper",
+      "label": "E-Paper & Typography",
+      "status": "active",
+      "weight": 0.8,
+      "source_article_ids": [
+        "20261223-news-002"
+      ],
+      "promoted_at": "2026-12-23T09:00:00Z",
+      "last_boosted_at": "2026-12-23T09:00:00Z",
+      "removed_at": null
+    },
+    {
+      "topic": "battery_tech",
+      "label": "Solid-State Batteries",
+      "status": "decayed",
+      "weight": 0.1,
+      "source_article_ids": [
+        "20261210-news-004"
+      ],
+      "promoted_at": "2026-12-10T09:00:00Z",
+      "last_boosted_at": "2026-12-10T09:00:00Z",
+      "removed_at": null
+    },
+    {
+      "topic": "serverless",
+      "label": "Serverless Batch",
+      "status": "removed",
+      "weight": 0.0,
+      "source_article_ids": [],
+      "promoted_at": "2026-12-21T09:00:00Z",
+      "last_boosted_at": "2026-12-21T09:00:00Z",
+      "removed_at": "2026-12-23T09:00:00Z"
+    }
+  ]
+}

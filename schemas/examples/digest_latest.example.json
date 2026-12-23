@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "edition": "2026-12-23-morning",
+  "generated_at": "2026-12-23T00:05:00Z",
+  "revision": 3,
+  "articles": [
+    {
+      "id": "20261223-news-001",
+      "channel": "news",
+      "source": "TechWire Japan",
+      "title": "低消費電力エッジAI向けマイコン、次世代省電力アーキテクチャを採用",
+      "lead": "国内および海外の半導体ベンダー各社が、バッテリー駆動の常時稼働端末向けに待機消費電力を大幅に削減した新世代MCUを発表した。",
+      "paragraphs": [
+        "エッジデバイス向けマイコン市場で、ディープスリープ時の消費電流を数マイクロアンペア以下に抑えつつ、起床後数十ミリ秒で無線通信とローカル推論を再開できる設計が主流になりつつある。",
+        "特にESP32-S3やRISC-Vベースの新規チップでは、メモリ保持機能と高速SPIバスを組み合わせることで、電子ペーパー端末のような間欠動作デバイスでも快適な応答性を実現できると評価されている。",
+        "「クラウド側で画像を描画して配信する従来方式に比べ、端末側でテキスト組版とキャッシュを行う構成は通信量と待機電力を劇的に減らせる」と関係者は述べている。"
+      ],
+      "url": "https://example.jp/news/2026/12/23/edge-mcu-low-power",
+      "tags": [
+        "esp32",
+        "semiconductors",
+        "edge_ai"
+      ],
+      "edition": "2026-12-23-morning"
+    },
+    {
+      "id": "20261223-news-002",
+      "channel": "news",
+      "source": "Global Silicon Daily",
+      "title": "Open-Source E-Paper Typography Engines Gain Traction for Offline Readers",
+      "lead": "Developers building distraction-free reading hardware are shifting from cloud-rendered bitmaps to lightweight on-device 1bpp layout engines.",
+      "paragraphs": [
+        "A growing number of open-source firmware projects now perform UTF-8 decoding, line wrapping, and Japanese Kinsoku shori directly on microcontrollers instead of fetching pre-rasterized page images.",
+        "By separating semantic JSON article blocks from display geometry, readers can toggle between portrait and landscape orientations or switch font scales instantaneously without waiting for a network round-trip.",
+        "Maintainers note that keeping the wire format strictly text-only also simplifies auditing, reduces flash wear, and allows offline triage with partial-refresh feedback."
+      ],
+      "url": "https://example.com/articles/2026-12-23-epaper-typography",
+      "tags": [
+        "epaper",
+        "typography",
+        "embedded"
+      ],
+      "edition": "2026-12-23-morning"
+    },
+    {
+      "id": "20261223-news-003",
+      "channel": "news",
+      "source": "日経テクノロジー速報",
+      "title": "主要クラウド各社、ステートレスな夜間バッチ処理の軽量化を推進",
+      "lead": "常時稼働データベースを省き、オブジェクトストレージ上のJSONファイルと楽観的排他制御だけで完結する個人向け自動パイプラインが注目されている。",
+      "paragraphs": [
+        "クラウドコストと運用負荷を最小限に抑えるため、Cloud Run Jobsとスケジューラを組み合わせた夜間バッチ構成が個人開発者の間で広がっている。",
+        "Google Drive上の単一JSONファイルを介して端末と非同期に同期する方式では、ETagやリビジョン番号による競合検知を組み合わせることで、管理用DBを持たずに安全な状態更新が可能になる。"
+      ],
+      "url": "https://example.jp/tech/2026/12/23/stateless-cloud-batch",
+      "tags": [
+        "cloud_run",
+        "serverless",
+        "architecture"
+      ],
+      "edition": "2026-12-23-morning"
+    }
+  ]
+}

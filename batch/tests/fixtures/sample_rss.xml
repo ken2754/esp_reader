@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>NHK News Fixture</title>
+    <link>https://www3.nhk.or.jp/news/</link>
+    <description>Sample Japanese RSS feed for offline dry-run</description>
+    <item>
+      <title>次世代電子ペーパー端末の省電力技術が実用化へ</title>
+      <link>https://example.com/news/epaper-low-power-2026</link>
+      <guid>epaper-low-power-2026</guid>
+      <pubDate>Wed, 23 Dec 2026 04:00:00 +0900</pubDate>
+      <category>epaper</category>
+      <category>embedded</category>
+      <description><![CDATA[<p>国内の研究グループが、モノクロ1ビット駆動に特化した新型電子ペーパー制御回路を発表しました。部分書き換え時の消費電力を従来比40%削減し、バッテリー駆動のニュースリーダーでの利用が期待されています。</p>]]></description>
+    </item>
+    <item>
+      <title>東京都内の自動運転バス実証実験が新ルートに拡大</title>
+      <link>https://example.com/news/tokyo-autonomous-bus-2026</link>
+      <guid>tokyo-autonomous-bus-2026</guid>
+      <pubDate>Wed, 23 Dec 2026 03:30:00 +0900</pubDate>
+      <category>mobility</category>
+      <category>japan</category>
+      <description>東京都は来春から臨海副都心エリアで自動運転バスの定期運行実験を拡大します。安全監視体制と信号協調システムの精度向上が確認されました。</description>
+    </item>
+  </channel>
+</rss>
