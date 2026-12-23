@@ -1,0 +1,4 @@
+# Local NVS secrets & generated binaries (never commit)
+nvs_secrets.csv
+nvs_secrets.bin
+jp_fonts.bin

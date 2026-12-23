@@ -113,7 +113,43 @@ static void test_ui_state_transitions_and_star_partial_refresh(void)
     digest_doc_free(&digest);
 }
 
+static void test_epd_auto_full_refresh_and_sleep(void)
+{
+    epd_hal_t epd;
+    ASSERT_TRUE(epd_hal_init(&epd));
+    ASSERT_TRUE(!epd.sleeping);
+    ASSERT_EQ(epd.partials_since_full, 0);
+
+    /* Initial full refresh */
+    ASSERT_TRUE(epd_hal_flush(&epd, EPD_REFRESH_FULL));
+    ASSERT_EQ(epd.full_refresh_count, 1);
+    ASSERT_EQ(epd.partials_since_full, 0);
+
+    /* 10 partial refreshes stay partial */
+    epd_rect_t badge = { .x = 8, .y = 8, .w = 24, .h = 24 };
+    for (uint32_t i = 0; i < EPD_FULL_REFRESH_INTERVAL; i++) {
+        ASSERT_TRUE(epd_hal_flush_region(&epd, badge, false));
+    }
+    ASSERT_EQ(epd.partial_refresh_count, EPD_FULL_REFRESH_INTERVAL);
+    ASSERT_EQ(epd.full_refresh_count, 1);
+    ASSERT_EQ(epd.partials_since_full, EPD_FULL_REFRESH_INTERVAL);
+
+    /* 11th partial auto-promotes to full refresh and resets counter */
+    ASSERT_TRUE(epd_hal_flush_region(&epd, badge, false));
+    ASSERT_EQ(epd.full_refresh_count, 2);
+    ASSERT_EQ(epd.partial_refresh_count, EPD_FULL_REFRESH_INTERVAL);
+    ASSERT_EQ(epd.partials_since_full, 0);
+
+    /* Deep sleep & wake on next flush */
+    epd_hal_sleep(&epd);
+    ASSERT_TRUE(epd.sleeping);
+    ASSERT_TRUE(epd_hal_flush(&epd, EPD_REFRESH_PARTIAL));
+    ASSERT_TRUE(!epd.sleeping);
+    ASSERT_EQ(epd.partials_since_full, 1);
+}
+
 void run_ui_state_tests(void)
 {
     RUN_TEST(test_ui_state_transitions_and_star_partial_refresh);
+    RUN_TEST(test_epd_auto_full_refresh_and_sleep);
 }

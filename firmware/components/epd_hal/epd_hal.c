@@ -11,63 +11,204 @@
 
 static const char *TAG = "epd_hal";
 static spi_device_handle_t s_spi_dev = NULL;
+static bool s_spi_initialized = false;
 
 /*
- * TODO(verify-ssd1677-init-sequence):
- *   Verify exact SSD1677 LUT / command bytes against the Waveshare 3.97" e-Paper
- *   HAT+ reference driver (EPD_3in97.c) before flashing hardware:
- *   - 0x12 SWRESET
- *   - 0x01 Driver output control (480 lines: 0xDF, 0x01, 0x00)
- *   - 0x11 Data entry mode
- *   - 0x44 / 0x45 Set RAM X/Y address start/end
- *   - 0x3C Border waveform
- *   - 0x18 Temperature sensor control (internal 0x80)
- *   - 0x24 Write RAM (B/W 1bpp only — never write 0x26 grayscale/red RAM except baseline)
- *   - 0x22 Display Update Control 2 (full vs fast vs partial)
- *   - 0x20 Master Activation
- *   - 0x10 Deep Sleep Mode (0x01)
+ * SSD1677 1bpp command subset (Waveshare 3.97" 800x480 e-Paper).
+ * Ported from ken2754/ESPresso main/epd_3in97.c (strictly 1bpp: NO 2bpp/grayscale).
  */
-static void epd_hw_write_cmd(uint8_t cmd)
+#define SSD1677_CMD_DEEP_SLEEP            0x10u
+#define SSD1677_CMD_SW_RESET              0x12u
+#define SSD1677_CMD_MASTER_ACTIVATION     0x20u
+#define SSD1677_CMD_DISPLAY_UPDATE_CTRL2  0x22u
+#define SSD1677_CMD_WRITE_RAM_BW          0x24u /* Current 1bpp B/W RAM */
+#define SSD1677_CMD_WRITE_RAM_PREV        0x26u /* Previous 1bpp RAM (differential baseline) */
+#define SSD1677_CMD_BORDER_WAVEFORM       0x3Cu
+#define SSD1677_CMD_SET_RAM_X_COUNT       0x4Eu
+#define SSD1677_CMD_SET_RAM_Y_COUNT       0x4Fu
+
+#define SSD1677_UPDATE_FULL_1BPP          0xF7u /* Mode 1 full 1bpp refresh */
+#define SSD1677_UPDATE_PARTIAL_1BPP       0xFFu /* Mode 2 differential 1bpp partial refresh */
+#define SSD1677_BORDER_PARTIAL_NO_FLICKER 0x80u
+#define SSD1677_DEEP_SLEEP_MODE_1         0x01u
+#define SSD1677_BUSY_TIMEOUT_MS           8000u
+
+static bool epd_hw_write_cmd(uint8_t cmd)
 {
-    gpio_set_level(EPD_PIN_CS, 0);
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length = 8;
+    t.tx_buffer = &cmd;
+
     gpio_set_level(EPD_PIN_DC, 0);
-    spi_transaction_t t = {
-        .length = 8,
-        .tx_buffer = &cmd,
-    };
-    spi_device_polling_transmit(s_spi_dev, &t);
+    gpio_set_level(EPD_PIN_CS, 0);
+    esp_err_t ret = spi_device_polling_transmit(s_spi_dev, &t);
     gpio_set_level(EPD_PIN_CS, 1);
+
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "SSD1677 cmd 0x%02X failed: %d", cmd, (int)ret);
+        return false;
+    }
+    return true;
 }
 
-static void epd_hw_write_data(const uint8_t *data, size_t len)
+static bool epd_hw_write_data(const uint8_t *data, size_t len)
 {
-    if (len == 0) return;
-    gpio_set_level(EPD_PIN_CS, 0);
-    gpio_set_level(EPD_PIN_DC, 1);
+    if (len == 0) {
+        return true;
+    }
     size_t offset = 0;
     while (offset < len) {
         size_t chunk = len - offset;
-        if (chunk > EPD_SPI_CHUNK_BYTES) chunk = EPD_SPI_CHUNK_BYTES;
-        spi_transaction_t t = {
-            .length = chunk * 8u,
-            .tx_buffer = data + offset,
-        };
-        spi_device_polling_transmit(s_spi_dev, &t);
+        if (chunk > EPD_SPI_CHUNK_BYTES) {
+            chunk = EPD_SPI_CHUNK_BYTES;
+        }
+        spi_transaction_t t;
+        memset(&t, 0, sizeof(t));
+        t.length = chunk * 8u;
+        t.tx_buffer = data + offset;
+
+        gpio_set_level(EPD_PIN_DC, 1);
+        gpio_set_level(EPD_PIN_CS, 0);
+        esp_err_t ret = spi_device_polling_transmit(s_spi_dev, &t);
+        gpio_set_level(EPD_PIN_CS, 1);
+
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "SSD1677 data (%u bytes) failed: %d", (unsigned)chunk, (int)ret);
+            return false;
+        }
         offset += chunk;
     }
-    gpio_set_level(EPD_PIN_CS, 1);
+    return true;
 }
 
-static void epd_hw_wait_busy(uint32_t timeout_ms)
+static bool epd_hw_wait_busy(uint32_t timeout_ms)
 {
+    /* Allow hardware to assert BUSY high after issuing a command */
+    vTaskDelay(pdMS_TO_TICKS(50));
+
     uint32_t elapsed = 0;
-    while (gpio_get_level(EPD_PIN_BUSY) == 1 && elapsed < timeout_ms) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-        elapsed += 10;
+    while (gpio_get_level(EPD_PIN_BUSY) == 1) {
+        if (elapsed >= timeout_ms) {
+            ESP_LOGE(TAG, "SSD1677 BUSY timeout after %lu ms", (unsigned long)timeout_ms);
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+        elapsed += 20;
     }
-    if (elapsed >= timeout_ms) {
-        ESP_LOGW(TAG, "SSD1677 BUSY timeout after %lu ms", (unsigned long)timeout_ms);
+    return true;
+}
+
+static void epd_hw_reset(void)
+{
+    gpio_set_level(EPD_PIN_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    gpio_set_level(EPD_PIN_RST, 0);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level(EPD_PIN_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(100));
+}
+
+static bool epd_hw_setup_panel(void)
+{
+    epd_hw_reset();
+    vTaskDelay(pdMS_TO_TICKS(50));
+    if (!epd_hw_wait_busy(SSD1677_BUSY_TIMEOUT_MS)) {
+        return false;
     }
+
+    /* Software Reset auto-loads OTP 800x480 mapping */
+    if (!epd_hw_write_cmd(SSD1677_CMD_SW_RESET)) {
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return epd_hw_wait_busy(SSD1677_BUSY_TIMEOUT_MS);
+}
+
+static bool epd_hw_reset_ram_counters(void)
+{
+    static const uint8_t zero_xy[2] = {0x00u, 0x00u};
+    return epd_hw_write_cmd(SSD1677_CMD_SET_RAM_X_COUNT) &&
+           epd_hw_write_data(zero_xy, sizeof(zero_xy)) &&
+           epd_hw_write_cmd(SSD1677_CMD_SET_RAM_Y_COUNT) &&
+           epd_hw_write_data(zero_xy, sizeof(zero_xy));
+}
+
+static bool epd_hw_write_ram_full(uint8_t ram_cmd, const uint8_t *fb, size_t len)
+{
+    return epd_hw_reset_ram_counters() &&
+           epd_hw_write_cmd(ram_cmd) &&
+           epd_hw_write_data(fb, len);
+}
+
+static bool epd_hw_flush_full(epd_hal_t *epd)
+{
+    if (epd->sleeping) {
+        if (!epd_hw_setup_panel()) {
+            return false;
+        }
+        epd->sleeping = false;
+    }
+
+    if (!epd_hw_write_cmd(SSD1677_CMD_SW_RESET)) {
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (!epd_hw_wait_busy(SSD1677_BUSY_TIMEOUT_MS)) {
+        return false;
+    }
+
+    /* Write 1bpp framebuffer to both Current (0x24) and Previous (0x26) RAM */
+    if (!epd_hw_write_ram_full(SSD1677_CMD_WRITE_RAM_BW,
+                               epd->framebuffer, sizeof(epd->framebuffer))) {
+        return false;
+    }
+    if (!epd_hw_write_ram_full(SSD1677_CMD_WRITE_RAM_PREV,
+                               epd->framebuffer, sizeof(epd->framebuffer))) {
+        return false;
+    }
+
+    const uint8_t ctrl = SSD1677_UPDATE_FULL_1BPP;
+    return epd_hw_write_cmd(SSD1677_CMD_DISPLAY_UPDATE_CTRL2) &&
+           epd_hw_write_data(&ctrl, 1) &&
+           epd_hw_write_cmd(SSD1677_CMD_MASTER_ACTIVATION) &&
+           epd_hw_wait_busy(SSD1677_BUSY_TIMEOUT_MS);
+}
+
+static bool epd_hw_flush_partial(epd_hal_t *epd)
+{
+    if (epd->sleeping) {
+        if (!epd_hw_setup_panel()) {
+            return false;
+        }
+        epd->sleeping = false;
+    }
+
+    /* Prevent border flicker during partial updates */
+    const uint8_t border = SSD1677_BORDER_PARTIAL_NO_FLICKER;
+    if (!epd_hw_write_cmd(SSD1677_CMD_BORDER_WAVEFORM) ||
+        !epd_hw_write_data(&border, 1)) {
+        return false;
+    }
+
+    /* 1. Write new 1bpp frame to Current RAM (0x24) */
+    if (!epd_hw_write_ram_full(SSD1677_CMD_WRITE_RAM_BW,
+                               epd->framebuffer, sizeof(epd->framebuffer))) {
+        return false;
+    }
+
+    /* 2. Execute differential partial update (0x22 = 0xFF -> Master Activation) */
+    const uint8_t ctrl = SSD1677_UPDATE_PARTIAL_1BPP;
+    if (!epd_hw_write_cmd(SSD1677_CMD_DISPLAY_UPDATE_CTRL2) ||
+        !epd_hw_write_data(&ctrl, 1) ||
+        !epd_hw_write_cmd(SSD1677_CMD_MASTER_ACTIVATION) ||
+        !epd_hw_wait_busy(SSD1677_BUSY_TIMEOUT_MS)) {
+        return false;
+    }
+
+    /* 3. Sync Previous RAM (0x26) after Master Activation (counters reset to 0,0 first) */
+    return epd_hw_write_ram_full(SSD1677_CMD_WRITE_RAM_PREV,
+                                 epd->framebuffer, sizeof(epd->framebuffer));
 }
 
 static bool epd_hw_init_bus(void)
@@ -76,51 +217,59 @@ static bool epd_hw_init_bus(void)
         gpio_set_direction(EPD_PIN_PWR, GPIO_MODE_OUTPUT);
         gpio_set_level(EPD_PIN_PWR, 1);
     }
-    gpio_set_direction(EPD_PIN_CS, GPIO_MODE_OUTPUT);
+
+    gpio_config_t out_conf = {
+        .pin_bit_mask = (1ULL << EPD_PIN_CS) | (1ULL << EPD_PIN_DC) | (1ULL << EPD_PIN_RST),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&out_conf);
     gpio_set_level(EPD_PIN_CS, 1);
-    gpio_set_direction(EPD_PIN_DC, GPIO_MODE_OUTPUT);
-    gpio_set_direction(EPD_PIN_RST, GPIO_MODE_OUTPUT);
-    gpio_set_direction(EPD_PIN_BUSY, GPIO_MODE_INPUT);
-    gpio_set_pull_mode(EPD_PIN_BUSY, GPIO_PULLUP_ONLY);
+    gpio_set_level(EPD_PIN_RST, 1);
+
+    gpio_config_t in_conf = {
+        .pin_bit_mask = (1ULL << EPD_PIN_BUSY),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&in_conf);
 
     /* EPD uses SPI2_HOST (FSPI); SD card uses separate SPI3_HOST (no SPI conflict) */
-    spi_bus_config_t buscfg = {
-        .mosi_io_num = EPD_PIN_MOSI,
-        .miso_io_num = -1,
-        .sclk_io_num = EPD_PIN_SCLK,
-        .quadwp_io_num = -1,
-        .quadhd_io_num = -1,
-        .max_transfer_sz = EPD_FRAMEBUFFER_BYTES + 8,
-    };
-    esp_err_t err = spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "spi_bus_initialize failed: %d", (int)err);
-        return false;
+    if (!s_spi_initialized) {
+        spi_bus_config_t buscfg = {
+            .mosi_io_num = EPD_PIN_MOSI,
+            .miso_io_num = -1,
+            .sclk_io_num = EPD_PIN_SCLK,
+            .quadwp_io_num = -1,
+            .quadhd_io_num = -1,
+            .max_transfer_sz = EPD_FRAMEBUFFER_BYTES + 8,
+        };
+        esp_err_t err = spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "spi_bus_initialize failed: %d", (int)err);
+            return false;
+        }
+
+        spi_device_interface_config_t devcfg = {
+            .clock_speed_hz = EPD_SPI_CLOCK_HZ,
+            .mode = 0,
+            .spics_io_num = -1, /* Manual GPIO CS per ESPresso convention */
+            .queue_size = 7,
+        };
+        err = spi_bus_add_device(SPI2_HOST, &devcfg, &s_spi_dev);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "spi_bus_add_device failed: %d", (int)err);
+            spi_bus_free(SPI2_HOST);
+            return false;
+        }
+        s_spi_initialized = true;
     }
 
-    spi_device_interface_config_t devcfg = {
-        .clock_speed_hz = EPD_SPI_CLOCK_HZ,
-        .mode = 0,
-        .spics_io_num = -1, /* Manual GPIO CS per ESPresso convention */
-        .queue_size = 4,
-    };
-    err = spi_bus_add_device(SPI2_HOST, &devcfg, &s_spi_dev);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "spi_bus_add_device failed: %d", (int)err);
-        return false;
-    }
-
-    /* Hardware reset pulse */
-    gpio_set_level(EPD_PIN_RST, 0);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    gpio_set_level(EPD_PIN_RST, 1);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    epd_hw_wait_busy(2000);
-
-    /* Minimal SSD1677 SWRESET — TODO(verify-ssd1677-init-sequence): add full Waveshare 3.97" init LUT */
-    epd_hw_write_cmd(0x12);
-    epd_hw_wait_busy(2000);
-    return true;
+    return epd_hw_setup_panel();
 }
 #endif /* ESP_PLATFORM */
 
@@ -226,23 +375,28 @@ bool epd_hal_flush(epd_hal_t *epd, epd_refresh_mode_t mode)
         return false;
     }
 
+    const bool do_full = (mode == EPD_REFRESH_FULL) ||
+                         (epd->partials_since_full >= EPD_FULL_REFRESH_INTERVAL);
+
 #ifdef ESP_PLATFORM
-    /* TODO(verify-ssd1677-init-sequence): configure RAM window + mode-specific LUT before 0x24 */
-    epd_hw_write_cmd(0x24); /* Write 1bpp B/W RAM */
-    epd_hw_write_data(epd->framebuffer, sizeof(epd->framebuffer));
-    uint8_t ctrl = (mode == EPD_REFRESH_FAST) ? 0xC7u : 0xF7u; /* TODO: verify SSD1677 update sequence codes */
-    epd_hw_write_cmd(0x22);
-    epd_hw_write_data(&ctrl, 1);
-    epd_hw_write_cmd(0x20);
-    epd_hw_wait_busy(5000);
+    bool ok = do_full ? epd_hw_flush_full(epd) : epd_hw_flush_partial(epd);
+    if (!ok) {
+        return false;
+    }
+#else
+    epd->sleeping = false;
 #endif
 
-    if (mode == EPD_REFRESH_FULL) {
+    if (do_full) {
+        epd->partials_since_full = 0;
         epd->full_refresh_count++;
-    } else if (mode == EPD_REFRESH_FAST) {
-        epd->fast_refresh_count++;
     } else {
-        epd->partial_refresh_count++;
+        epd->partials_since_full++;
+        if (mode == EPD_REFRESH_FAST) {
+            epd->fast_refresh_count++;
+        } else {
+            epd->partial_refresh_count++;
+        }
     }
     return true;
 }
@@ -255,39 +409,50 @@ bool epd_hal_flush_region(epd_hal_t *epd, epd_rect_t region, bool landscape)
 
     (void)landscape;
 
+    const bool do_full = (epd->partials_since_full >= EPD_FULL_REFRESH_INTERVAL);
+
 #ifdef ESP_PLATFORM
     /*
-     * TODO(verify-ssd1677-partial-refresh):
-     *   1. Map `region` (x, y, w, h) to physical SSD1677 RAM window aligned to 8px on X.
-     *   2. Send 0x44 (Set RAM X), 0x45 (Set RAM Y), 0x4E/0x4F (Set RAM counters).
-     *   3. Stream only the 1bpp sub-rectangle bytes via 0x24.
-     *   4. Trigger partial update (0x22 -> 0xFF / 0x0F per Waveshare SSD1677 partial LUT, then 0x20).
+     * SSD1677 3.97" differential partial refresh updates only changed pixels
+     * by comparing Current RAM (0x24) vs Previous RAM (0x26) with border
+     * waveform 0x3C=0x80 and update sequence 0x22=0xFF, then syncing 0x26.
+     * After EPD_FULL_REFRESH_INTERVAL (10) partials, auto-promotes to a full
+     * refresh (0x22=0xF7) to clear ghosting.
      */
-    epd_hw_write_cmd(0x24);
-    epd_hw_write_data(epd->framebuffer, sizeof(epd->framebuffer));
-    uint8_t ctrl = 0xFFu;
-    epd_hw_write_cmd(0x22);
-    epd_hw_write_data(&ctrl, 1);
-    epd_hw_write_cmd(0x20);
-    epd_hw_wait_busy(2000);
+    bool ok = do_full ? epd_hw_flush_full(epd) : epd_hw_flush_partial(epd);
+    if (!ok) {
+        return false;
+    }
+#else
+    epd->sleeping = false;
 #endif
 
-    epd->partial_refresh_count++;
+    if (do_full) {
+        epd->partials_since_full = 0;
+        epd->full_refresh_count++;
+    } else {
+        epd->partials_since_full++;
+        epd->partial_refresh_count++;
+    }
     epd->last_partial_rect = region;
     return true;
 }
 
 void epd_hal_sleep(epd_hal_t *epd)
 {
-    if (!epd || !epd->initialized) {
+    if (!epd || !epd->initialized || epd->sleeping) {
         return;
     }
 #ifdef ESP_PLATFORM
-    uint8_t sleep_mode = 0x01;
-    epd_hw_write_cmd(0x10); /* SSD1677 Deep Sleep */
-    epd_hw_write_data(&sleep_mode, 1);
+    if (s_spi_initialized && s_spi_dev != NULL) {
+        const uint8_t sleep_mode = SSD1677_DEEP_SLEEP_MODE_1;
+        epd_hw_write_cmd(SSD1677_CMD_DEEP_SLEEP); /* 0x10 0x01 */
+        epd_hw_write_data(&sleep_mode, 1);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     if (EPD_PIN_PWR >= 0) {
         gpio_set_level(EPD_PIN_PWR, 0);
     }
 #endif
+    epd->sleeping = true;
 }

@@ -29,11 +29,13 @@ typedef struct {
 
 typedef struct {
     bool initialized;
+    bool sleeping;                              /**< True while SSD1677 is in deep sleep (0x10 0x01) */
     uint8_t framebuffer[EPD_FRAMEBUFFER_BYTES]; /**< 1bpp MSB-first: 1 = white, 0 = black */
     /* Diagnostics / host-test observability */
     uint32_t full_refresh_count;
     uint32_t fast_refresh_count;
     uint32_t partial_refresh_count;
+    uint32_t partials_since_full;               /**< Partial/fast refreshes since last full refresh */
     epd_rect_t last_partial_rect;
 } epd_hal_t;
 
