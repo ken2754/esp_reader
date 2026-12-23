@@ -27,8 +27,8 @@ layout_metrics_t layout_default_metrics(uint16_t panel_short_px, uint16_t panel_
     m.panel_short_px = panel_short_px;
     m.panel_long_px = panel_long_px;
     m.margin_x_px = 16;
-    m.header_h_px = 32;
-    m.footer_h_px = 28;
+    m.header_h_px = 36;
+    m.footer_h_px = 32;
     m.font_px[LAYOUT_FONT_SMALL] = 16;
     m.font_px[LAYOUT_FONT_LARGE] = 24;
     m.line_gap_px[LAYOUT_FONT_SMALL] = 6;

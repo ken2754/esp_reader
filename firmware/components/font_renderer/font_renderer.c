@@ -132,9 +132,15 @@ bool font_renderer_mount_epdf_buffer(font_renderer_t *fr,
     /* Fallback to first/last available entry if custom font names are packed */
     if (!fr->entries[FONT_ID_SMALL]) {
         fr->entries[FONT_ID_SMALL] = &entries[0];
+        if (entries[0].line_height > 0) {
+            fr->font_px[FONT_ID_SMALL] = entries[0].line_height;
+        }
     }
     if (!fr->entries[FONT_ID_LARGE]) {
         fr->entries[FONT_ID_LARGE] = &entries[hdr->font_count - 1u];
+        if (entries[hdr->font_count - 1u].line_height > 0) {
+            fr->font_px[FONT_ID_LARGE] = entries[hdr->font_count - 1u].line_height;
+        }
     }
     return true;
 }
@@ -307,9 +313,13 @@ uint16_t font_renderer_draw_slice(const font_renderer_t *fr,
             break;
         }
         if (font_get_glyph(fr, font_id, cp, &g)) {
-            epd_hal_blit_1bpp(epd, pen_x, y,
-                              g.bitmap, g.width_px, g.height_px,
-                              g.stride_bytes, landscape);
+            if (g.width_px > 0 && g.height_px > 0) {
+                epd_hal_blit_1bpp(epd,
+                                  (int32_t)pen_x + (int32_t)g.x_offset,
+                                  (int32_t)y + (int32_t)g.y_offset,
+                                  g.bitmap, g.width_px, g.height_px,
+                                  g.stride_bytes, landscape);
+            }
             pen_x = (uint16_t)(pen_x + g.advance_px);
         }
         pos += clen;

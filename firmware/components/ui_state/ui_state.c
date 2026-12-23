@@ -50,6 +50,28 @@ static void draw_star_badge(ui_ctx_t *ui, epd_rect_t rect, bool starred)
     }
 }
 
+static uint16_t list_row_height(const ui_ctx_t *ui)
+{
+    const font_id_t fid = active_font_id(ui);
+    const uint16_t min_h = (fid == FONT_ID_LARGE) ? 56u : 44u;
+    const uint16_t fpx = (ui && ui->font) ? ui->font->font_px[fid] : 0u;
+    const uint16_t needed = (uint16_t)(fpx + 16u);
+    return (needed > min_h) ? needed : min_h;
+}
+
+static void sync_font_metrics(const font_renderer_t *font, layout_metrics_t *metrics)
+{
+    if (!font || !metrics) {
+        return;
+    }
+    if (font->font_px[FONT_ID_SMALL] > metrics->font_px[LAYOUT_FONT_SMALL]) {
+        metrics->font_px[LAYOUT_FONT_SMALL] = font->font_px[FONT_ID_SMALL];
+    }
+    if (font->font_px[FONT_ID_LARGE] > metrics->font_px[LAYOUT_FONT_LARGE]) {
+        metrics->font_px[LAYOUT_FONT_LARGE] = font->font_px[FONT_ID_LARGE];
+    }
+}
+
 epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui)
 {
     const uint16_t vw = viewport_w(ui);
@@ -57,7 +79,7 @@ epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui)
         /* Top-right header star badge, 8-pixel aligned for SSD1677 partial refresh */
         epd_rect_t r = {
             (uint16_t)((vw - 40u) & ~7u),
-            4u,
+            6u,
             24u,
             24u
         };
@@ -65,7 +87,7 @@ epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui)
     }
 
     /* List screen: star badge on the currently selected row */
-    const uint16_t row_h = (active_font_id(ui) == FONT_ID_LARGE) ? 56u : 44u;
+    const uint16_t row_h = list_row_height(ui);
     const uint16_t header_h = ui->metrics.header_h_px;
     const uint16_t max_rows = (uint16_t)((viewport_h(ui) - header_h - ui->metrics.footer_h_px) / row_h);
     const size_t visible_row = (max_rows > 0) ? (ui->selected_index % max_rows) : 0;
@@ -99,6 +121,7 @@ static bool ensure_reader_layout(ui_ctx_t *ui)
         .font_id = active_font_id(ui),
     };
     layout_metrics_t metrics = ui->metrics;
+    sync_font_metrics(ui->font, &metrics);
     metrics.measure = font_renderer_measure_cb;
     metrics.measure_ctx = &mctx;
 
@@ -149,7 +172,7 @@ static void render_list_screen(ui_ctx_t *ui)
     /* Header bar */
     const char *edition = (ui->digest && ui->digest->edition[0]) ? ui->digest->edition : "NO DIGEST";
     font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
-                             ui->metrics.margin_x_px, 8, edition, strlen(edition), land);
+                             ui->metrics.margin_x_px, 6, edition, strlen(edition), land);
     epd_rect_t sep = { 0, (uint16_t)(ui->metrics.header_h_px - 2u), vw, 2 };
     epd_hal_fill_rect(ui->epd, sep, true, land);
 
@@ -157,7 +180,7 @@ static void render_list_screen(ui_ctx_t *ui)
         return;
     }
 
-    const uint16_t row_h = (fid == FONT_ID_LARGE) ? 56u : 44u;
+    const uint16_t row_h = list_row_height(ui);
     const uint16_t avail_h = (uint16_t)(vh - ui->metrics.header_h_px - ui->metrics.footer_h_px);
     const size_t per_page = (row_h > 0) ? (size_t)(avail_h / row_h) : 1u;
     const size_t page_start = (per_page > 0) ? ((ui->selected_index / per_page) * per_page) : 0;
@@ -215,12 +238,12 @@ static void render_reader_screen(ui_ctx_t *ui)
     if (cat_badge[0] != '\0') {
         uint16_t adv = font_renderer_draw_slice(
             ui->font, ui->epd, FONT_ID_SMALL,
-            hdr_x, 8, cat_badge, strlen(cat_badge), land);
+            hdr_x, 6, cat_badge, strlen(cat_badge), land);
         hdr_x = (uint16_t)(hdr_x + adv + 6u);
     }
     if (art->source) {
         font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
-                                 hdr_x, 8,
+                                 hdr_x, 6,
                                  art->source, strlen(art->source), land);
     }
     draw_star_badge(ui, ui_star_badge_rect(ui), device_state_is_starred(ui->state, art->id));
@@ -254,7 +277,7 @@ static void render_reader_screen(ui_ctx_t *ui)
              (unsigned)ui->layout_cache->page_count);
     font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
                              ui->metrics.margin_x_px,
-                             (uint16_t)(vh - ui->metrics.footer_h_px + 6u),
+                             (uint16_t)(vh - ui->metrics.footer_h_px + 4u),
                              footer, strlen(footer), land);
 }
 
@@ -291,6 +314,7 @@ bool ui_init(ui_ctx_t *ui,
     ui->font = font;
     ui->layout_cache = layout_cache;
     ui->metrics = layout_default_metrics(EPD_PANEL_SHORT_PX, EPD_PANEL_LONG_PX);
+    sync_font_metrics(font, &ui->metrics);
 
     return ui_render(ui, EPD_REFRESH_FULL);
 }

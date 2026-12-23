@@ -51,6 +51,7 @@ extern int g_tests_failed;
 
 void run_kinsoku_tests(void);
 void run_layout_tests(void);
+void run_font_renderer_tests(void);
 void run_ui_state_tests(void);
 void run_storage_tests(void);
 void run_input_driver_tests(void);

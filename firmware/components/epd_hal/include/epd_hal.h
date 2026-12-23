@@ -62,9 +62,10 @@ void epd_hal_fill_rect(epd_hal_t *epd, epd_rect_t rect, bool black, bool landsca
 
 /**
  * Blit a 1bpp row-major MSB-first glyph bitmap (bit=1 means ink/black) onto the framebuffer.
+ * Signed logical coordinates allow negative glyph offsets to be clipped cleanly.
  */
 void epd_hal_blit_1bpp(epd_hal_t *epd,
-                       uint16_t dst_x, uint16_t dst_y,
+                       int32_t dst_x, int32_t dst_y,
                        const uint8_t *bitmap,
                        uint16_t bmp_w, uint16_t bmp_h,
                        uint16_t stride_bytes,

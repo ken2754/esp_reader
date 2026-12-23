@@ -19,6 +19,7 @@ SRCS := \
 	../components/wifi_sync/wifi_sync.c \
 	test_kinsoku.c \
 	test_layout.c \
+	test_font_renderer.c \
 	test_ui_state.c \
 	test_storage.c \
 	test_input_driver.c \

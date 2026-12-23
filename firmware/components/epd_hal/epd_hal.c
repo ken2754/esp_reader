@@ -351,20 +351,31 @@ void epd_hal_fill_rect(epd_hal_t *epd, epd_rect_t rect, bool black, bool landsca
 }
 
 void epd_hal_blit_1bpp(epd_hal_t *epd,
-                       uint16_t dst_x, uint16_t dst_y,
+                       int32_t dst_x, int32_t dst_y,
                        const uint8_t *bitmap,
                        uint16_t bmp_w, uint16_t bmp_h,
                        uint16_t stride_bytes,
                        bool landscape)
 {
-    if (!epd || !bitmap || stride_bytes == 0) {
+    if (!epd || !bitmap || bmp_w == 0 || bmp_h == 0 || stride_bytes == 0) {
         return;
     }
+    const int32_t max_w = landscape ? (int32_t)EPD_PANEL_WIDTH_PX : (int32_t)EPD_PANEL_HEIGHT_PX;
+    const int32_t max_h = landscape ? (int32_t)EPD_PANEL_HEIGHT_PX : (int32_t)EPD_PANEL_WIDTH_PX;
+
     for (uint16_t row = 0; row < bmp_h; row++) {
+        const int32_t py = dst_y + (int32_t)row;
+        if (py < 0 || py >= max_h) {
+            continue;
+        }
         const uint8_t *row_ptr = bitmap + (size_t)row * stride_bytes;
         for (uint16_t col = 0; col < bmp_w; col++) {
+            const int32_t px = dst_x + (int32_t)col;
+            if (px < 0 || px >= max_w) {
+                continue;
+            }
             if (row_ptr[col >> 3] & (uint8_t)(0x80u >> (col & 7u))) {
-                epd_hal_set_pixel(epd, (uint16_t)(dst_x + col), (uint16_t)(dst_y + row), true, landscape);
+                epd_hal_set_pixel(epd, (uint16_t)px, (uint16_t)py, true, landscape);
             }
         }
     }
