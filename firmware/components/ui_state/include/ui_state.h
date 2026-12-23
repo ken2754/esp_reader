@@ -69,6 +69,13 @@ bool ui_render(ui_ctx_t *ui, epd_refresh_mode_t mode);
  */
 epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui);
 
+/**
+ * Map a digest article `category` string ("physics", "maker", "yokohama",
+ * "ai_google", "watch") to a concise Japanese badge (e.g. "[物理]", "[工作]",
+ * "[横浜]", "[AI]", "[追跡]"). Returns "" if category is NULL or unknown.
+ */
+const char *ui_category_badge(const char *category);
+
 #ifdef __cplusplus
 }
 #endif

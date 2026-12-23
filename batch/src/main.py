@@ -1,10 +1,10 @@
-"""Stateless Cloud Run Jobs entrypoint for the e-paper news reader batch pipeline.
+"""Stateless Cloud Run Jobs entrypoint for the e-paper news reader v2 batch pipeline.
 
 Usage (offline dry-run without live API keys or GCP credentials):
     python3 -m src.main --dry-run --fixture-dir ./tests/fixtures --output-dir /tmp/epaper-out
 
 Usage (Cloud Run Jobs production):
-    python3 -m src.main
+    GCS_BUCKET_NAME=... GEMINI_API_KEY=... python3 -m src.main
 """
 
 from __future__ import annotations
@@ -15,20 +15,32 @@ import logging
 import os
 import shutil
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
-from src.drive_client import GoogleDriveStore, LocalDirectoryStore, StateStore
 from src.fetcher import (
+    CATEGORY_AI_GOOGLE,
+    CATEGORY_MAKER,
+    CATEGORY_PHYSICS,
+    CATEGORY_YOKOHAMA,
     CHANNEL_NEWS,
-    DEFAULT_MVP_FEEDS,
-    FeedConfig,
+    DEFAULT_GOOGLE_NEWS_QUERIES,
+    GoogleNewsQuery,
+    GoogleNewsRSSSource,
     LocalFeedFileSource,
-    RSSAtomSource,
+    LocalFeedSpec,
     SourceRegistry,
+    select_balanced_items,
 )
-from src.summarizer import ArticleSummarizer, GeminiSummarizer, HeuristicSummarizer, build_digest_document
+from src.gcs_store import GCSStore, LocalDirectoryStore, StateStore
+from src.summarizer import (
+    ArticleSummarizer,
+    GeminiSummarizer,
+    HeuristicSummarizer,
+    build_digest_document,
+)
 from src.topics import get_active_topic_slugs, index_articles_by_id, update_topics_watch
 
 logger = logging.getLogger("epaper.batch")
@@ -36,6 +48,7 @@ logger = logging.getLogger("epaper.batch")
 DEVICE_STATE_FILE = "device_state.json"
 TOPICS_WATCH_FILE = "topics_watch.json"
 DIGEST_LATEST_FILE = "digest_latest.json"
+DEFAULT_MAX_ARTICLES = 14
 
 
 def default_edition(now: datetime | None = None) -> str:
@@ -45,22 +58,24 @@ def default_edition(now: datetime | None = None) -> str:
     return f"{dt.strftime('%Y-%m-%d')}-{slot}"
 
 
-def load_feeds_from_env() -> list[FeedConfig]:
-    """Load RSS/Atom feeds from ``NEWS_FEEDS_JSON`` env var, falling back to MVP defaults."""
-    raw = os.environ.get("NEWS_FEEDS_JSON", "").strip()
+def load_queries_from_env() -> list[GoogleNewsQuery]:
+    """Load Google News RSS queries from ``GOOGLE_NEWS_QUERIES_JSON`` or v2 defaults."""
+    raw = os.environ.get("GOOGLE_NEWS_QUERIES_JSON", "").strip()
     if not raw:
-        return list(DEFAULT_MVP_FEEDS)
+        return list(DEFAULT_GOOGLE_NEWS_QUERIES)
     parsed = json.loads(raw)
-    feeds: list[FeedConfig] = []
+    queries: list[GoogleNewsQuery] = []
     for entry in parsed:
-        feeds.append(
-            FeedConfig(
-                source_name=str(entry["source_name"]),
-                url=str(entry["url"]),
-                channel=str(entry.get("channel", CHANNEL_NEWS)),
+        queries.append(
+            GoogleNewsQuery(
+                category=str(entry["category"]),
+                query=str(entry["query"]),
+                lang=str(entry.get("lang", "ja")),
+                label=str(entry.get("label", "")),
+                max_items=int(entry.get("max_items", 6)),
             )
         )
-    return feeds
+    return queries
 
 
 def run_batch(
@@ -68,17 +83,18 @@ def run_batch(
     registry: SourceRegistry,
     summarizer: ArticleSummarizer,
     edition: str | None = None,
-    max_articles: int = 12,
+    max_articles: int = DEFAULT_MAX_ARTICLES,
     now_iso: str | None = None,
 ) -> dict[str, Any]:
     """Execute one stateless batch run against ``store``.
 
     Steps:
-    1. Read ``device_state.json``, prior ``topics_watch.json``, and prior ``digest_latest.json``.
+    1. Read ``device_state.json``, prior ``topics_watch.json``, and prior ``digest_latest.json``
+       from GCS (missing objects on first run are handled cleanly).
     2. Run the star-to-topic promotion/decay/immediate-unstar loop -> new ``topics_watch.json``.
-    3. Fetch items from registered channel sources biased by active watch topics.
-    4. Format items into structured, text-only logical blocks -> new ``digest_latest.json``.
-    5. Write ``topics_watch.json`` and ``digest_latest.json`` with optimistic concurrency checks.
+    3. Fetch cross-media Google News RSS items across core categories + dynamic ``watch`` queries.
+    4. Translate and format all items (EN + JP) into natural Japanese text-only blocks.
+    5. Write ``topics_watch.json`` and ``digest_latest.json`` with ``if_generation_match`` concurrency.
     """
     ts = now_iso or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     target_edition = edition or default_edition()
@@ -98,17 +114,40 @@ def run_batch(
     active_topics = get_active_topic_slugs(next_topics_watch)
     logger.info("Active watch topics (%d): %s", len(active_topics), active_topics)
 
-    raw_items = registry.fetch_all(
+    fetched_items = registry.fetch_all(
         topics=active_topics,
         max_items_per_source=max_articles,
-    )[:max_articles]
+    )
+    raw_items = select_balanced_items(fetched_items, max_items=max_articles)
 
-    articles = [
-        summarizer.format_article(item=item, edition=target_edition, active_topics=active_topics)
-        for item in raw_items
-    ]
+    fallback = HeuristicSummarizer()
+    articles: list[dict[str, Any]] = []
+    for item in raw_items:
+        try:
+            block = summarizer.format_article(
+                item=item,
+                edition=target_edition,
+                active_topics=active_topics,
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate single-article LLM failures
+            logger.warning(
+                "Summarizer failed for %s (%s); falling back to heuristic: %s",
+                item.url,
+                item.category,
+                exc,
+            )
+            block = fallback.format_article(
+                item=item,
+                edition=target_edition,
+                active_topics=active_topics,
+            )
+        articles.append(block)
 
-    next_digest_rev = (prior_digest_doc.revision + 1) if (prior_digest_doc and prior_digest_doc.revision) else 1
+    next_digest_rev = (
+        (prior_digest_doc.revision + 1)
+        if (prior_digest_doc and prior_digest_doc.revision)
+        else 1
+    )
     next_digest = build_digest_document(
         edition=target_edition,
         revision=next_digest_rev,
@@ -121,17 +160,21 @@ def run_batch(
         next_topics_watch,
         expected_etag=prior_topics_doc.etag if prior_topics_doc else None,
         expected_revision=prior_topics_doc.revision if prior_topics_doc else None,
+        expected_generation=prior_topics_doc.generation if prior_topics_doc else None,
     )
     written_digest = store.write_json(
         DIGEST_LATEST_FILE,
         next_digest,
         expected_etag=prior_digest_doc.etag if prior_digest_doc else None,
         expected_revision=prior_digest_doc.revision if prior_digest_doc else None,
+        expected_generation=prior_digest_doc.generation if prior_digest_doc else None,
     )
 
+    category_counts = dict(Counter(a["category"] for a in articles))
     return {
         "edition": target_edition,
         "articles_count": len(articles),
+        "categories": category_counts,
         "active_topics": active_topics,
         "digest_revision": written_digest.revision,
         "topics_revision": written_topics.revision,
@@ -150,7 +193,7 @@ def _seed_output_dir(fixture_dir: Path, output_dir: Path) -> None:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Stateless nightly batch pipeline for the e-paper news reader MVP."
+        description="Stateless nightly batch pipeline for the e-paper news reader (v2)."
     )
     parser.add_argument(
         "--dry-run",
@@ -178,8 +221,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-articles",
         type=int,
-        default=int(os.environ.get("DIGEST_MAX_ARTICLES", "12")),
-        help="Maximum articles to include in digest_latest.json.",
+        default=int(os.environ.get("DIGEST_MAX_ARTICLES", str(DEFAULT_MAX_ARTICLES))),
+        help="Maximum articles to include in digest_latest.json (default: 14).",
     )
     return parser
 
@@ -194,18 +237,47 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         _seed_output_dir(args.fixture_dir, args.output_dir)
         store: StateStore = LocalDirectoryStore(args.output_dir)
-        feed_files: list[tuple[str, Path, str]] = []
+        feed_specs: list[LocalFeedSpec] = []
+        gnews_fixture = args.fixture_dir / "sample_google_news_rss.xml"
         rss_fixture = args.fixture_dir / "sample_rss.xml"
         atom_fixture = args.fixture_dir / "sample_atom.xml"
+        if gnews_fixture.exists():
+            feed_specs.append(
+                LocalFeedSpec(
+                    source_name="Google News (fixture)",
+                    path=gnews_fixture,
+                    channel=CHANNEL_NEWS,
+                    category=CATEGORY_PHYSICS,
+                    language="en",
+                )
+            )
         if rss_fixture.exists():
-            feed_files.append(("NHK News (fixture)", rss_fixture, CHANNEL_NEWS))
+            feed_specs.append(
+                LocalFeedSpec(
+                    source_name="NHK News (fixture)",
+                    path=rss_fixture,
+                    channel=CHANNEL_NEWS,
+                    category=CATEGORY_YOKOHAMA,
+                    language="ja",
+                )
+            )
         if atom_fixture.exists():
-            feed_files.append(("Dev Digest (fixture)", atom_fixture, CHANNEL_NEWS))
-        registry = SourceRegistry([LocalFeedFileSource(feed_files)])
+            feed_specs.append(
+                LocalFeedSpec(
+                    source_name="Dev Digest (fixture)",
+                    path=atom_fixture,
+                    channel=CHANNEL_NEWS,
+                    category=CATEGORY_MAKER,
+                    language="en",
+                )
+            )
+        if not feed_specs:
+            logger.warning("No fixture XML files found in %s", args.fixture_dir)
+        registry = SourceRegistry([LocalFeedFileSource(feed_specs)])
         summarizer: ArticleSummarizer = HeuristicSummarizer()
     else:
-        store = GoogleDriveStore()
-        registry = SourceRegistry([RSSAtomSource(load_feeds_from_env())])
+        store = GCSStore()
+        registry = SourceRegistry([GoogleNewsRSSSource(load_queries_from_env())])
         summarizer = GeminiSummarizer()
 
     summary = run_batch(

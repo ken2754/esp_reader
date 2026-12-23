@@ -1,93 +1,66 @@
-# Deploying the `batch/` Cloud Run Job
+# Deploying the `batch/` Cloud Run Job (Design Doc v2)
 
-This service is a **stateless** nightly Google Cloud Run Job that reads `device_state.json` and `topics_watch.json` from a dedicated Google Drive folder, fetches RSS/Atom feeds, formats articles into structured JSON via the Gemini API (`google-genai`), updates topic weights from user stars, and writes `digest_latest.json` and `topics_watch.json` back to Google Drive.
+This service is a **stateless** nightly Google Cloud Run Job that reads `device_state.json`, `topics_watch.json`, and prior `digest_latest.json` from a private **Google Cloud Storage (GCS)** bucket, fetches cross-media news via **Google News RSS search** across 4 core categories (`physics`, `maker`, `yokohama`, `ai_google`) plus dynamic `watch` queries from user stars, translates and formats **all** articles (English & Japanese sources) into clear Japanese via the Gemini API (`google-genai`), and writes `digest_latest.json` and `topics_watch.json` back to GCS with `if_generation_match` optimistic concurrency.
 
-No stateful database (Cloud SQL, Firestore, Redis) is used.
+No Google Drive, no OAuth2, and no stateful database (Cloud SQL, Firestore, Redis) are used.
 
 ---
 
-## 1. Prerequisites & Explicit TODOs
+## 1. Environment Variables & Secrets
 
-Before deploying to production, resolve these configuration TODOs (never commit secrets to git):
-
-- [ ] **TODO (`PROJECT_ID`, `REGION`)**: Set your GCP project ID and canonical region (e.g., `asia-northeast1` for Japan or `us-east1`).
-- [ ] **TODO (`GEMINI_API_KEY`)**: Provision a Gemini API key and store it in Secret Manager (secret name: `epaper-gemini-api-key`).
-- [ ] **TODO (`DRIVE_FOLDER_ID`)**: Create a dedicated Google Drive folder (e.g., `epaper-news-reader/`) and record its folder ID.
-- [ ] **TODO (Drive Auth & Scope)**: Choose one of the two Google Drive auth models and wire credentials:
-  1. **Service Account (recommended for personal folder shared with the SA)**: Share the dedicated Drive folder with `epaper-batch-sa@${PROJECT_ID}.iam.gserviceaccount.com` (Editor role on that folder only) and use Application Default Credentials (ADC) with scope `https://www.googleapis.com/auth/drive.file` (or `https://www.googleapis.com/auth/drive` if reading files uploaded by the ESP32 device's user OAuth token).
-  2. **User OAuth2 Refresh Token**: Store a restricted OAuth2 client/refresh token JSON in Secret Manager (secret name: `epaper-drive-oauth-json`) if both the ESP32 device and batch job operate in the same user's `drive.file` app-created folder.
-- [ ] **TODO (`NEWS_FEEDS_JSON`)**: Override the default RSS/Atom feed list via env var or Secret Manager if desired.
+| Variable | Source | Description |
+| --- | --- | --- |
+| `GCS_BUCKET_NAME` | Env var | Private GCS bucket name (e.g., `espresso-server-esp-reader`). |
+| `GEMINI_API_KEY` | Secret Manager | Gemini API key (`gemini-api-key:latest`). |
+| `GEMINI_MODEL` | Env var (optional) | Gemini model ID (default: `gemini-4-hydrogen`). |
+| `DIGEST_MAX_ARTICLES` | Env var (optional) | Target articles per daily digest (default: `14`). |
+| `GOOGLE_NEWS_QUERIES_JSON` | Env var (optional) | Optional JSON array overriding default Google News RSS queries. |
 
 ---
 
 ## 2. IAM Least-Privilege Design
 
-Create two separate, narrowly scoped service accounts:
-
-1. **Job Runtime SA (`epaper-batch-sa`)**:
-   - Granted `roles/secretmanager.secretAccessor` **only** on `epaper-gemini-api-key` (and `epaper-drive-oauth-json` if using user OAuth).
-   - Granted **no** project-wide editor/owner or database roles.
-   - Granted Editor access **only** to the single dedicated Google Drive folder (if using SA Drive auth).
-2. **Scheduler Invoker SA (`epaper-scheduler-sa`)**:
-   - Granted `roles/run.invoker` **only** on the `epaper-digest-batch` Cloud Run Job.
+1. **Job Runtime SA (`esp-reader-batch`)**:
+   - `roles/storage.objectAdmin` **only** on the single private bucket `gs://${GCS_BUCKET_NAME}`.
+   - `roles/secretmanager.secretAccessor` **only** on `gemini-api-key`.
+   - No project-wide Editor/Owner or database roles.
+2. **Scheduler Invoker SA (`esp-reader-scheduler`)**:
+   - `roles/run.invoker` **only** on the `esp-reader-nightly` Cloud Run Job.
 
 ---
 
-## 3. Setup Commands (`gcloud`)
-
-Set shell variables first:
+## 3. Setup & Deploy Commands (`gcloud`)
 
 ```bash
-export PROJECT_ID="YOUR_PROJECT_ID"          # TODO: set real GCP project ID
-export REGION="asia-northeast1"              # TODO: set preferred region
-export DRIVE_FOLDER_ID="YOUR_DRIVE_FOLDER_ID" # TODO: set Drive folder ID
-export JOB_NAME="epaper-digest-batch"
-export BATCH_SA="epaper-batch-sa@${PROJECT_ID}.iam.gserviceaccount.com"
-export SCHEDULER_SA="epaper-scheduler-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+export PROJECT_ID="espresso-server"
+export REGION="asia-northeast1"
+export GCS_BUCKET_NAME="espresso-server-esp-reader"
+export JOB_NAME="esp-reader-nightly"
+export BATCH_SA="esp-reader-batch@${PROJECT_ID}.iam.gserviceaccount.com"
 ```
 
-### 3.1 Create Service Accounts
+### 3.1 Create Private GCS Bucket & Grant Access
 
 ```bash
-gcloud iam service-accounts create epaper-batch-sa \
+gcloud storage buckets create "gs://${GCS_BUCKET_NAME}" \
   --project="${PROJECT_ID}" \
-  --display-name="e-paper reader batch job runtime SA" \
+  --location="${REGION}" \
+  --uniform-bucket-level-access \
+  --public-access-prevention \
   --quiet
 
-gcloud iam service-accounts create epaper-scheduler-sa \
-  --project="${PROJECT_ID}" \
-  --display-name="e-paper reader Cloud Scheduler invoker SA" \
-  --quiet
-```
-
-### 3.2 Store Secrets in Secret Manager
-
-```bash
-# TODO: Replace placeholder with real Gemini API key via stdin (never commit to git)
-gcloud secrets create epaper-gemini-api-key \
-  --project="${PROJECT_ID}" \
-  --replication-policy=automatic \
-  --quiet
-
-printf '%s' "REPLACE_WITH_GEMINI_API_KEY" | gcloud secrets versions add epaper-gemini-api-key \
-  --project="${PROJECT_ID}" \
-  --data-file=- \
-  --quiet
-
-# Least-privilege secret access for the batch job SA only
-gcloud secrets add-iam-policy-binding epaper-gemini-api-key \
-  --project="${PROJECT_ID}" \
+gcloud storage buckets add-iam-policy-binding "gs://${GCS_BUCKET_NAME}" \
   --member="serviceAccount:${BATCH_SA}" \
-  --role="roles/secretmanager.secretAccessor" \
+  --role="roles/storage.objectAdmin" \
   --quiet
 ```
 
-### 3.3 Deploy the Cloud Run Job
+### 3.2 Deploy the Cloud Run Job
 
 Run from `/home/antigravity/epaper-news-reader/batch`:
 
 ```bash
-CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF gcloud run jobs deploy "${JOB_NAME}" \
+gcloud run jobs deploy "${JOB_NAME}" \
   --project="${PROJECT_ID}" \
   --region="${REGION}" \
   --source=. \
@@ -97,12 +70,12 @@ CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF gcloud run jobs deploy "${JOB_NAME}" \
   --task-timeout=300s \
   --memory=512Mi \
   --cpu=1 \
-  --set-env-vars="DRIVE_FOLDER_ID=${DRIVE_FOLDER_ID},GEMINI_MODEL=gemini-4-hydrogen,DIGEST_MAX_ARTICLES=12" \
-  --set-secrets="GEMINI_API_KEY=epaper-gemini-api-key:latest" \
+  --set-env-vars="GCS_BUCKET_NAME=${GCS_BUCKET_NAME},GEMINI_MODEL=gemini-4-hydrogen,DIGEST_MAX_ARTICLES=14" \
+  --set-secrets="GEMINI_API_KEY=gemini-api-key:latest" \
   --quiet
 ```
 
-### 3.4 Run Once Manually to Verify
+### 3.3 Execute Manually to Verify
 
 ```bash
 gcloud run jobs execute "${JOB_NAME}" \
@@ -112,33 +85,26 @@ gcloud run jobs execute "${JOB_NAME}" \
   --quiet
 ```
 
-### 3.5 Schedule Nightly Execution with Cloud Scheduler
+### 3.4 Nightly Schedule (04:00 JST)
 
-Grant the scheduler SA `roles/run.invoker` on this job only, then create a nightly 04:30 JST trigger:
+The batch job runs at **04:00 JST** so `digest_latest.json` is ready before the ESP32-S3 wakes at **04:30 JST** to sync via `esp-reader-sync`:
 
 ```bash
-gcloud run jobs add-iam-policy-binding "${JOB_NAME}" \
-  --project="${PROJECT_ID}" \
-  --region="${REGION}" \
-  --member="serviceAccount:${SCHEDULER_SA}" \
-  --role="roles/run.invoker" \
-  --quiet
-
-gcloud scheduler jobs create http "${JOB_NAME}-nightly" \
+gcloud scheduler jobs create http "${JOB_NAME}-schedule" \
   --project="${PROJECT_ID}" \
   --location="${REGION}" \
-  --schedule="30 4 * * *" \
+  --schedule="0 4 * * *" \
   --time-zone="Asia/Tokyo" \
   --uri="https://${REGION}-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/${PROJECT_ID}/jobs/${JOB_NAME}:run" \
   --http-method=POST \
-  --oauth-service-account-email="${SCHEDULER_SA}" \
+  --oauth-service-account-email="esp-reader-scheduler@${PROJECT_ID}.iam.gserviceaccount.com" \
   --max-retry-attempts=2 \
   --quiet
 ```
 
 ---
 
-## 4. Offline Local Dry-Run & Tests
+## 4. Offline Local Dry-Run & Unit Tests
 
 No live API keys or GCP credentials are required for local testing:
 

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>"theoretical physics" OR "quantum gravity" - Google News</title>
+    <link>https://news.google.com/search?q=quantum+gravity&amp;hl=en-US&amp;gl=US&amp;ceid=US:en</link>
+    <description>Google News RSS fixture</description>
+    <item>
+      <title>New Loop Quantum Gravity Model Bridges Black Hole Entropy Gap - Quanta Magazine</title>
+      <link>https://news.google.com/rss/articles/CBMiQuantumGravity001</link>
+      <guid isPermaLink="false">CBMiQuantumGravity001</guid>
+      <pubDate>Wed, 23 Dec 2026 02:15:00 GMT</pubDate>
+      <description><![CDATA[<a href="https://news.google.com/rss/articles/CBMiQuantumGravity001">New Loop Quantum Gravity Model Bridges Black Hole Entropy Gap</a>&nbsp;&nbsp;<font color="#6f6f6f">Quanta Magazine</font>]]></description>
+      <source url="https://www.quantamagazine.org">Quanta Magazine</source>
+    </item>
+    <item>
+      <title>CERN Reports Precision Test of Standard Model Lepton Universality - Physics World</title>
+      <link>https://news.google.com/rss/articles/CBMiCERNLepton002</link>
+      <guid isPermaLink="false">CBMiCERNLepton002</guid>
+      <pubDate>Wed, 23 Dec 2026 01:00:00 GMT</pubDate>
+      <description><![CDATA[<p>Researchers at CERN published updated LHC measurements probing lepton flavor universality in B-meson decays.</p>]]></description>
+      <source url="https://physicsworld.com">Physics World</source>
+    </item>
+  </channel>
+</rss>

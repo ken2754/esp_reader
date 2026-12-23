@@ -15,6 +15,7 @@ static const char *SAMPLE_DIGEST_JSON =
 "    {\n"
 "      \"id\": \"news_0001\",\n"
 "      \"channel\": \"news\",\n"
+"      \"category\": \"maker\",\n"
 "      \"source\": \"Tech JP\",\n"
 "      \"title\": \"ESP32-S3電子ペーパー新ファームウェア公開\",\n"
 "      \"lead\": \"1bpp専用設計により高速な部分書き換えを実現しました。\",\n"
@@ -30,9 +31,10 @@ static const char *SAMPLE_DIGEST_JSON =
 "    {\n"
 "      \"id\": \"news_0002\",\n"
 "      \"channel\": \"news\",\n"
+"      \"category\": \"ai_google\",\n"
 "      \"source\": \"Cloud Weekly\",\n"
-"      \"title\": \"Cloud Run Jobsで軽量バッチ処理\",\n"
-"      \"lead\": \"Google Drive上のJSONだけでステートレスに運用する構成です。\",\n"
+"      \"title\": \"Cloud Run Sync APIで軽量同期\",\n"
+"      \"lead\": \"GCSとBearerトークンだけでステートレスに運用する構成です。\",\n"
 "      \"paragraphs\": [\n"
 "        \"データベースを持たず、JSONファイルのみで同期を完結させます。\"\n"
 "      ],\n"
@@ -229,9 +231,22 @@ static void test_epd_coordinate_orientation_mapping(void)
     ASSERT_EQ(count_black_pixels(&epd), 0);
 }
 
+static void test_ui_category_badge_mapping(void)
+{
+    ASSERT_STR_EQ(ui_category_badge("physics"), "[物理]");
+    ASSERT_STR_EQ(ui_category_badge("maker"), "[工作]");
+    ASSERT_STR_EQ(ui_category_badge("yokohama"), "[横浜]");
+    ASSERT_STR_EQ(ui_category_badge("ai_google"), "[AI]");
+    ASSERT_STR_EQ(ui_category_badge("watch"), "[追跡]");
+    ASSERT_STR_EQ(ui_category_badge(""), "");
+    ASSERT_STR_EQ(ui_category_badge("unknown"), "");
+    ASSERT_STR_EQ(ui_category_badge(NULL), "");
+}
+
 void run_ui_state_tests(void)
 {
     RUN_TEST(test_ui_state_transitions_and_star_partial_refresh);
+    RUN_TEST(test_ui_category_badge_mapping);
     RUN_TEST(test_epd_auto_full_refresh_and_sleep);
     RUN_TEST(test_epd_coordinate_orientation_mapping);
 }

@@ -23,7 +23,7 @@
     "revision": {
       "type": "integer",
       "minimum": 1,
-      "description": "Monotonically increasing revision number for optimistic concurrency against Google Drive."
+      "description": "Monotonically increasing revision number for optimistic concurrency against Cloud Storage (GCS)."
     },
     "updated_at": {
       "type": "string",

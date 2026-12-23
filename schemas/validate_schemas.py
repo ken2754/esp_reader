@@ -215,6 +215,12 @@ def run_self_tests() -> int:
         failures.append("Invariant: device_state.edition != digest_latest.edition")
     if not set(state["starred_ids"]).issubset(article_ids):
         failures.append("Invariant: device_state.starred_ids contains unknown article ID")
+    expected_categories = {"physics", "maker", "yokohama", "ai_google", "watch"}
+    found_categories = {art.get("category") for art in digest["articles"]}
+    if found_categories != expected_categories:
+        failures.append(
+            f"Invariant: digest_latest.example.json categories {sorted(found_categories)} != {sorted(expected_categories)}"
+        )
     for art in digest["articles"]:
         if art["edition"] != digest["edition"]:
             failures.append(f"Invariant: article {art['id']} edition mismatch")
@@ -243,6 +249,14 @@ def run_self_tests() -> int:
     d_bad_chan["articles"][0]["channel"] = "video_feed"
     negative_cases.append(("digest_latest.schema.json", "reject unknown channel", d_bad_chan))
 
+    d_bad_cat = copy.deepcopy(digest)
+    d_bad_cat["articles"][0]["category"] = "sports"
+    negative_cases.append(("digest_latest.schema.json", "reject invalid category", d_bad_cat))
+
+    d_missing_cat = copy.deepcopy(digest)
+    del d_missing_cat["articles"][0]["category"]
+    negative_cases.append(("digest_latest.schema.json", "reject missing category", d_missing_cat))
+
     d_bad_ver = copy.deepcopy(digest)
     d_bad_ver["schema_version"] = 2
     negative_cases.append(("digest_latest.schema.json", "reject unsupported schema_version", d_bad_ver))
@@ -257,7 +271,7 @@ def run_self_tests() -> int:
     negative_cases.append(("device_state.schema.json", "reject pref_font_scale outside {1,2}", s_font))
 
     s_dup = copy.deepcopy(state)
-    s_dup["starred_ids"] = ["20261223-news-001", "20261223-news-001"]
+    s_dup["starred_ids"] = ["20261223-phys-001", "20261223-phys-001"]
     negative_cases.append(("device_state.schema.json", "reject duplicate starred_ids", s_dup))
 
     s_neg_rev = copy.deepcopy(state)

@@ -14,97 +14,93 @@ static int64_t utc_from_jst_hms(int h, int m, int s)
 static void test_jst_sleep_unsynced_fallback(void)
 {
     /* Unsynced time (<= 0) returns 8-hour fallback (28800 s) */
-    ASSERT_EQ(wifi_sync_seconds_until_next_jst(0, 4, 5), 28800ULL);
-    ASSERT_EQ(wifi_sync_seconds_until_next_jst(-100, 4, 5), 28800ULL);
+    ASSERT_EQ(wifi_sync_seconds_until_next_jst(0, 4, 30), 28800ULL);
+    ASSERT_EQ(wifi_sync_seconds_until_next_jst(-100, 4, 30), 28800ULL);
 }
 
-static void test_jst_sleep_before_and_after_target(void)
+static void test_jst_sleep_before_and_after_target_0430(void)
 {
-    /* 03:00:00 JST -> 1h 05m (3900 s) until 04:05 JST */
+    /* 03:00:00 JST -> 1h 30m (5400 s) until 04:30 JST */
     int64_t t_0300 = utc_from_jst_hms(3, 0, 0);
-    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_0300, 4, 5), 3900ULL);
+    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_0300, 4, 30), 5400ULL);
 
-    /* 04:10:00 JST -> already past 04:05 JST -> 23h 55m (86100 s) */
-    int64_t t_0410 = utc_from_jst_hms(4, 10, 0);
-    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_0410, 4, 5), 86100ULL);
+    /* 04:35:00 JST -> already past 04:30 JST -> 23h 55m (86100 s) */
+    int64_t t_0435 = utc_from_jst_hms(4, 35, 0);
+    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_0435, 4, 30), 86100ULL);
 
-    /* 23:05:00 JST -> wraps across midnight -> 5h 00m (18000 s) */
-    int64_t t_2305 = utc_from_jst_hms(23, 5, 0);
-    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_2305, 4, 5), 18000ULL);
+    /* 23:30:00 JST -> wraps across midnight -> 5h 00m (18000 s) */
+    int64_t t_2330 = utc_from_jst_hms(23, 30, 0);
+    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_2330, 4, 30), 18000ULL);
 }
 
 static void test_jst_sleep_min_guard_300s(void)
 {
-    /* 04:00:00 JST -> exactly 300 s until 04:05 JST -> allowed (not wrapped) */
-    int64_t t_0400 = utc_from_jst_hms(4, 0, 0);
-    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_0400, 4, 5), 300ULL);
+    /* 04:25:00 JST -> exactly 300 s until 04:30 JST -> allowed (not wrapped) */
+    int64_t t_0425 = utc_from_jst_hms(4, 25, 0);
+    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_0425, 4, 30), 300ULL);
 
-    /* 04:00:01 JST -> 299 s < 300 s guard -> wraps to next day (86400 + 299 = 86699 s) */
-    int64_t t_040001 = utc_from_jst_hms(4, 0, 1);
-    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_040001, 4, 5), 86699ULL);
+    /* 04:25:01 JST -> 299 s < 300 s guard -> wraps to next day (86400 + 299 = 86699 s) */
+    int64_t t_042501 = utc_from_jst_hms(4, 25, 1);
+    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_042501, 4, 30), 86699ULL);
 
-    /* 04:05:00 JST -> delta == 0 < 300 s -> wraps to next day (86400 s) */
-    int64_t t_0405 = utc_from_jst_hms(4, 5, 0);
-    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_0405, 4, 5), 86400ULL);
+    /* 04:30:00 JST -> delta == 0 < 300 s -> wraps to next day (86400 s) */
+    int64_t t_0430 = utc_from_jst_hms(4, 30, 0);
+    ASSERT_EQ(wifi_sync_seconds_until_next_jst(t_0430, 4, 30), 86400ULL);
 }
 
-static void test_extract_json_string_oauth_token(void)
+static void test_api_url_builders_and_trailing_slash(void)
 {
-    char tok[128];
+    char buf[128];
 
-    /* Standard Google OAuth2 token response with whitespace/newlines */
-    const char *resp =
-        "{\n"
-        "  \"access_token\" : \"ya29.a0AfH6SM_test-token/123\",\n"
-        "  \"expires_in\": 3599,\n"
-        "  \"scope\": \"https://www.googleapis.com/auth/drive.file\",\n"
-        "  \"token_type\" : \"Bearer\"\n"
-        "}";
-    ASSERT_TRUE(wifi_sync_extract_json_string(resp, "access_token", tok, sizeof(tok)));
-    ASSERT_STR_EQ(tok, "ya29.a0AfH6SM_test-token/123");
+    /* Strip trailing slashes in place */
+    strcpy(buf, "https://esp-reader-sync-abc.a.run.app///");
+    wifi_sync_strip_trailing_slash(buf);
+    ASSERT_STR_EQ(buf, "https://esp-reader-sync-abc.a.run.app");
 
-    ASSERT_TRUE(wifi_sync_extract_json_string(resp, "token_type", tok, sizeof(tok)));
-    ASSERT_STR_EQ(tok, "Bearer");
+    /* PUT /v1/state URL with and without trailing slash */
+    ASSERT_TRUE(wifi_sync_build_state_url("https://esp-reader-sync-abc.a.run.app/", buf, sizeof(buf)));
+    ASSERT_STR_EQ(buf, "https://esp-reader-sync-abc.a.run.app/v1/state");
+
+    ASSERT_TRUE(wifi_sync_build_state_url("https://esp-reader-sync-abc.a.run.app", buf, sizeof(buf)));
+    ASSERT_STR_EQ(buf, "https://esp-reader-sync-abc.a.run.app/v1/state");
+
+    /* GET /v1/digest?since_revision=<rev> URL */
+    ASSERT_TRUE(wifi_sync_build_digest_url("https://esp-reader-sync-abc.a.run.app/", 0, buf, sizeof(buf)));
+    ASSERT_STR_EQ(buf, "https://esp-reader-sync-abc.a.run.app/v1/digest?since_revision=0");
+
+    ASSERT_TRUE(wifi_sync_build_digest_url("https://esp-reader-sync-abc.a.run.app", 42, buf, sizeof(buf)));
+    ASSERT_STR_EQ(buf, "https://esp-reader-sync-abc.a.run.app/v1/digest?since_revision=42");
+
+    /* Error cases: NULL, empty, slashes-only, buffer too small */
+    char tiny[12];
+    ASSERT_TRUE(!wifi_sync_build_state_url(NULL, buf, sizeof(buf)));
+    ASSERT_TRUE(!wifi_sync_build_state_url("", buf, sizeof(buf)));
+    ASSERT_TRUE(!wifi_sync_build_state_url("///", buf, sizeof(buf)));
+    ASSERT_TRUE(!wifi_sync_build_state_url("https://example.com", tiny, sizeof(tiny)));
+    ASSERT_TRUE(!wifi_sync_build_digest_url("https://example.com", 1, tiny, sizeof(tiny)));
 }
 
-static void test_extract_json_string_escapes_and_decoy(void)
+static void test_nvs_keys_and_host_load_defaults(void)
 {
-    char out[128];
+    /* Verify all 4 NVS keys obey ESP-IDF's <= 15 char limit */
+    ASSERT_TRUE(strlen(WIFI_SYNC_NVS_KEY_SSID) <= 15u);
+    ASSERT_TRUE(strlen(WIFI_SYNC_NVS_KEY_PASS) <= 15u);
+    ASSERT_TRUE(strlen(WIFI_SYNC_NVS_KEY_API_URL) <= 15u);
+    ASSERT_TRUE(strlen(WIFI_SYNC_NVS_KEY_API_TOKEN) <= 15u);
 
-    /* Key name embedded inside another string value must be ignored; escapes decoded */
-    const char *json =
-        "{"
-        "\"note\": \"fake \\\"access_token\\\": \\\"wrong\\\"\","
-        "\"access_token\": \"a\\/b\\\\c\\u0041\\n\\t\\\"ok\\\"\""
-        "}";
-    ASSERT_TRUE(wifi_sync_extract_json_string(json, "access_token", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "a/b\\cA\n\t\"ok\"");
-}
-
-static void test_extract_json_string_errors(void)
-{
-    char out[16];
-    const char *json = "{\"expires_in\": 3599, \"access_token\": \"0123456789abcdef0123\"}";
-
-    /* Missing key */
-    ASSERT_TRUE(!wifi_sync_extract_json_string(json, "refresh_token", out, sizeof(out)));
-    /* Non-string value */
-    ASSERT_TRUE(!wifi_sync_extract_json_string(json, "expires_in", out, sizeof(out)));
-    /* Output buffer too small */
-    ASSERT_TRUE(!wifi_sync_extract_json_string(json, "access_token", out, sizeof(out)));
-    ASSERT_STR_EQ(out, "");
-    /* NULL arguments */
-    ASSERT_TRUE(!wifi_sync_extract_json_string(NULL, "access_token", out, sizeof(out)));
-    ASSERT_TRUE(!wifi_sync_extract_json_string(json, NULL, out, sizeof(out)));
-    ASSERT_TRUE(!wifi_sync_extract_json_string(json, "access_token", NULL, 16));
+    /* Host build returns false on NVS load while populating default local paths */
+    wifi_sync_config_t cfg;
+    ASSERT_TRUE(!wifi_sync_load_config_from_nvs(&cfg));
+    ASSERT_TRUE(cfg.local_digest_path != NULL);
+    ASSERT_TRUE(cfg.local_state_path != NULL);
+    ASSERT_EQ(cfg.sntp_timeout_ms, 10000u);
 }
 
 void run_wifi_sync_tests(void)
 {
     RUN_TEST(test_jst_sleep_unsynced_fallback);
-    RUN_TEST(test_jst_sleep_before_and_after_target);
+    RUN_TEST(test_jst_sleep_before_and_after_target_0430);
     RUN_TEST(test_jst_sleep_min_guard_300s);
-    RUN_TEST(test_extract_json_string_oauth_token);
-    RUN_TEST(test_extract_json_string_escapes_and_decoy);
-    RUN_TEST(test_extract_json_string_errors);
+    RUN_TEST(test_api_url_builders_and_trailing_slash);
+    RUN_TEST(test_nvs_keys_and_host_load_defaults);
 }

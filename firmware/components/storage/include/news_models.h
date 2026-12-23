@@ -24,6 +24,7 @@ extern "C" {
 typedef struct {
     char id[NEWS_ID_MAX_LEN];
     char channel[NEWS_SHORT_STR_MAX]; /* "news" | "dev_changelog" | "longform" | "field_notes" */
+    char category[24];                /* "physics" | "maker" | "yokohama" | "ai_google" | "watch" */
     char edition[NEWS_SHORT_STR_MAX];
     char *source;
     char *title;

@@ -114,6 +114,29 @@ static bool ensure_reader_layout(ui_ctx_t *ui)
     return ok;
 }
 
+const char *ui_category_badge(const char *category)
+{
+    if (!category || category[0] == '\0') {
+        return "";
+    }
+    if (strcmp(category, "physics") == 0) {
+        return "[物理]";
+    }
+    if (strcmp(category, "maker") == 0) {
+        return "[工作]";
+    }
+    if (strcmp(category, "yokohama") == 0) {
+        return "[横浜]";
+    }
+    if (strcmp(category, "ai_google") == 0) {
+        return "[AI]";
+    }
+    if (strcmp(category, "watch") == 0) {
+        return "[追跡]";
+    }
+    return "";
+}
+
 static void render_list_screen(ui_ctx_t *ui)
 {
     const bool land = is_landscape(ui);
@@ -150,9 +173,19 @@ static void render_list_screen(ui_ctx_t *ui)
             epd_hal_fill_rect(ui->epd, cursor, true, land);
         }
 
+        uint16_t text_x = ui->metrics.margin_x_px;
+        const char *cat_badge = ui_category_badge(art->category);
+        if (cat_badge[0] != '\0') {
+            uint16_t adv = font_renderer_draw_slice(
+                ui->font, ui->epd, fid,
+                text_x, (uint16_t)(row_y + 8),
+                cat_badge, strlen(cat_badge), land);
+            text_x = (uint16_t)(text_x + adv + 6u);
+        }
+
         if (art->title) {
             font_renderer_draw_slice(ui->font, ui->epd, fid,
-                                     ui->metrics.margin_x_px, (uint16_t)(row_y + 8),
+                                     text_x, (uint16_t)(row_y + 8),
                                      art->title, strlen(art->title), land);
         }
 
@@ -176,10 +209,18 @@ static void render_reader_screen(ui_ctx_t *ui)
 
     const digest_article_t *art = &ui->digest->articles[ui->selected_index];
 
-    /* Header: source + Star badge */
+    /* Header: category badge + source + Star badge */
+    uint16_t hdr_x = ui->metrics.margin_x_px;
+    const char *cat_badge = ui_category_badge(art->category);
+    if (cat_badge[0] != '\0') {
+        uint16_t adv = font_renderer_draw_slice(
+            ui->font, ui->epd, FONT_ID_SMALL,
+            hdr_x, 8, cat_badge, strlen(cat_badge), land);
+        hdr_x = (uint16_t)(hdr_x + adv + 6u);
+    }
     if (art->source) {
         font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
-                                 ui->metrics.margin_x_px, 8,
+                                 hdr_x, 8,
                                  art->source, strlen(art->source), land);
     }
     draw_star_badge(ui, ui_star_badge_rect(ui), device_state_is_starred(ui->state, art->id));

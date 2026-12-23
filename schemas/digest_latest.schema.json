@@ -45,6 +45,7 @@
         "required": [
           "id",
           "channel",
+          "category",
           "source",
           "title",
           "lead",
@@ -71,6 +72,17 @@
               "field_notes"
             ],
             "description": "Content channel. MVP uses 'news'; extensible to 'dev_changelog', 'longform', and 'field_notes'."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "physics",
+              "maker",
+              "yokohama",
+              "ai_google",
+              "watch"
+            ],
+            "description": "Topic category for list badges and cross-media balancing: physics, maker, yokohama, ai_google, or watch (starred topic follow-up)."
           },
           "source": {
             "type": "string",

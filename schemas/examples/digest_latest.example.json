@@ -1,62 +1,106 @@
 {
   "schema_version": 1,
   "edition": "2026-12-23-morning",
-  "generated_at": "2026-12-23T00:05:00Z",
+  "generated_at": "2026-12-22T19:00:00Z",
   "revision": 3,
   "articles": [
     {
-      "id": "20261223-news-001",
+      "id": "20261223-phys-001",
       "channel": "news",
-      "source": "TechWire Japan",
-      "title": "低消費電力エッジAI向けマイコン、次世代省電力アーキテクチャを採用",
-      "lead": "国内および海外の半導体ベンダー各社が、バッテリー駆動の常時稼働端末向けに待機消費電力を大幅に削減した新世代MCUを発表した。",
+      "category": "physics",
+      "source": "Quanta Magazine（日本語要約）",
+      "title": "量子重力と時空の創発を結ぶ新たなホログラフィー模型が提案",
+      "lead": "国際理論物理研究チームが、量子もつれの構造から曲がった時空の幾何学を再構成する新しい計算手法を発表し、一般相対性理論と量子力学の統合に向けた議論が進んでいる。",
       "paragraphs": [
-        "エッジデバイス向けマイコン市場で、ディープスリープ時の消費電流を数マイクロアンペア以下に抑えつつ、起床後数十ミリ秒で無線通信とローカル推論を再開できる設計が主流になりつつある。",
-        "特にESP32-S3やRISC-Vベースの新規チップでは、メモリ保持機能と高速SPIバスを組み合わせることで、電子ペーパー端末のような間欠動作デバイスでも快適な応答性を実現できると評価されている。",
-        "「クラウド側で画像を描画して配信する従来方式に比べ、端末側でテキスト組版とキャッシュを行う構成は通信量と待機電力を劇的に減らせる」と関係者は述べている。"
+        "理論物理学における長年の課題である量子重力理論の構築に向け、研究グループはAdS/CFT対応を拡張した新たなテンソルネットワーク模型を提示した。",
+        "従来は理想化された境界条件下でしか検証できなかった時空の創発現象を、有限温度や非平衡状態に近い設定でも数値的に追跡できる点が特徴とされる。",
+        "専門家は「万物の理論の完成には依然として実験的検証の壁が残るものの、ブラックホール情報パラドックスの理解を一段深める重要な一歩だ」と評価している。"
       ],
-      "url": "https://example.jp/news/2026/12/23/edge-mcu-low-power",
+      "url": "https://example.org/physics/2026/12/23/quantum-gravity-holography",
+      "tags": [
+        "quantum_gravity",
+        "theoretical_physics",
+        "holography"
+      ],
+      "edition": "2026-12-23-morning"
+    },
+    {
+      "id": "20261223-maker-001",
+      "channel": "news",
+      "category": "maker",
+      "source": "Hackaday / ZMK Community（日本語要約）",
+      "title": "ZMK FirmwareとESP32-S3を組み合わせた省電力分割キーボード作例が話題",
+      "lead": "オープンソースの無線キーボードファームウェアZMKと低消費電力マイコン、小型電子ペーパーを組み合わせた自作ハードウェアの設計ガイドが公開された。",
+      "paragraphs": [
+        "自作キーボードコミュニティで、BLE通信時の消費電流を極限まで抑えつつ、レイヤー状態やバッテリー残量を電子ペーパーに表示する分割キーボードの設計が注目を集めている。",
+        "ZMK Studioによるリアルタイムなキーマップ変更に対応しながら、ディープスリープ復帰時の遅延を短縮する電源管理回路とPCBレイアウトがオープンソースで共有された。",
+        "「3Dプリント製ケースとESP32系モジュールの組み合わせにより、個人でも数週間以上充電不要なワイヤレス端末を手軽に試作できる時代になった」と開発者は語っている。"
+      ],
+      "url": "https://example.org/maker/2026/12/23/zmk-esp32-epaper-keyboard",
+      "tags": [
+        "zmk_firmware",
+        "esp32",
+        "diy_keyboard"
+      ],
+      "edition": "2026-12-23-morning"
+    },
+    {
+      "id": "20261223-yoko-001",
+      "channel": "news",
+      "category": "yokohama",
+      "source": "ヨコハマ経済新聞",
+      "title": "みなとみらい・山下公園エリアで冬の夜間イルミネーション回遊イベントが開幕",
+      "lead": "横浜臨海部の主要スポットを結ぶ光の演出イベントが始まり、大さん橋から赤レンガ倉庫、山下公園にかけて週末限定の音楽ステージやフードマーケットが開催される。",
+      "paragraphs": [
+        "横浜市の臨海部一帯を舞台とした冬季観光イベントがスタートし、歴史的建造物のライトアップと港の夜景を一度に楽しめる周遊ルートが整備された。",
+        "期間中は新港中央広場や象の鼻パークで地元ベーカリーやクラフトビールの出店が並び、日没後には毎時30分ごとに音と光の連動プログラムが実施される。",
+        "主催者は「みなとみらい線や連節バスを活用して、夕暮れから夜にかけてゆっくり横浜の海辺を歩いてほしい」と呼びかけている。"
+      ],
+      "url": "https://example.jp/yokohama/2026/12/23/minatomirai-winter-lights",
+      "tags": [
+        "yokohama",
+        "minatomirai",
+        "events"
+      ],
+      "edition": "2026-12-23-morning"
+    },
+    {
+      "id": "20261223-ai-001",
+      "channel": "news",
+      "category": "ai_google",
+      "source": "Google Developers Blog（日本語要約）",
+      "title": "Google、Gemini構造化出力とAntigravity開発ワークフローの新機能を発表",
+      "lead": "GoogleはGemini APIのJSONスキーマ準拠精度と低遅延推論を強化し、自律型コーディング環境Antigravityとの連携をさらに最適化したアップデートを公開した。",
+      "paragraphs": [
+        "新しいGeminiモデル群では、厳格なJSON Schema制約下での長文要約や多言語翻訳の安定性が向上し、夜間バッチ処理や軽量エッジ端末向けAPIでの活用が容易になった。",
+        "あわせてAntigravity環境では、複数の専門エージェントがスキーマ検証・テスト実行・Cloud Runデプロイまでを協調して進めるワークフローの信頼性が強化されている。",
+        "開発チームは「外部データベースを持たない軽量な個人ツールから大規模サービスまで、スキーマ駆動で安全に自動化できる基盤を整えた」と説明している。"
+      ],
+      "url": "https://example.com/ai/2026/12/23/google-gemini-antigravity-update",
+      "tags": [
+        "google_gemini",
+        "antigravity",
+        "structured_output"
+      ],
+      "edition": "2026-12-23-morning"
+    },
+    {
+      "id": "20261223-watch-001",
+      "channel": "news",
+      "category": "watch",
+      "source": "Embedded Systems Weekly（日本語要約）",
+      "title": "ESP32-S3向け1bpp電子ペーパー部分更新ドライバの省電力化パッチが公開",
+      "lead": "Star登録されたトピックの続報として、ESP32-S3上のSPI通信最適化により電子ペーパーの部分リフレッシュ時間と消費電力を削減するオープンソース実装が報告された。",
+      "paragraphs": [
+        "3.97インチクラスの1bpp電子ペーパーパネルを対象に、DMA転送とLUT切り替えを最適化する軽量Cドライバのベンチマーク結果が公開された。",
+        "従来のフルリフレッシュ中心の描画に比べ、リスト選択やStar切り替え時の画面書き換え時間を約半分に短縮し、バッテリー駆動時の体感応答性を大きく改善している。",
+        "文字組版と禁則処理を端末側で完結させる設計と組み合わせることで、起床後わずか数秒で最新記事を閲覧できるオフラインリーダーの実現が近づいている。"
+      ],
+      "url": "https://example.org/embedded/2026/12/23/esp32-epd-partial-refresh",
       "tags": [
         "esp32",
-        "semiconductors",
-        "edge_ai"
-      ],
-      "edition": "2026-12-23-morning"
-    },
-    {
-      "id": "20261223-news-002",
-      "channel": "news",
-      "source": "Global Silicon Daily",
-      "title": "Open-Source E-Paper Typography Engines Gain Traction for Offline Readers",
-      "lead": "Developers building distraction-free reading hardware are shifting from cloud-rendered bitmaps to lightweight on-device 1bpp layout engines.",
-      "paragraphs": [
-        "A growing number of open-source firmware projects now perform UTF-8 decoding, line wrapping, and Japanese Kinsoku shori directly on microcontrollers instead of fetching pre-rasterized page images.",
-        "By separating semantic JSON article blocks from display geometry, readers can toggle between portrait and landscape orientations or switch font scales instantaneously without waiting for a network round-trip.",
-        "Maintainers note that keeping the wire format strictly text-only also simplifies auditing, reduces flash wear, and allows offline triage with partial-refresh feedback."
-      ],
-      "url": "https://example.com/articles/2026-12-23-epaper-typography",
-      "tags": [
         "epaper",
-        "typography",
-        "embedded"
-      ],
-      "edition": "2026-12-23-morning"
-    },
-    {
-      "id": "20261223-news-003",
-      "channel": "news",
-      "source": "日経テクノロジー速報",
-      "title": "主要クラウド各社、ステートレスな夜間バッチ処理の軽量化を推進",
-      "lead": "常時稼働データベースを省き、オブジェクトストレージ上のJSONファイルと楽観的排他制御だけで完結する個人向け自動パイプラインが注目されている。",
-      "paragraphs": [
-        "クラウドコストと運用負荷を最小限に抑えるため、Cloud Run Jobsとスケジューラを組み合わせた夜間バッチ構成が個人開発者の間で広がっている。",
-        "Google Drive上の単一JSONファイルを介して端末と非同期に同期する方式では、ETagやリビジョン番号による競合検知を組み合わせることで、管理用DBを持たずに安全な状態更新が可能になる。"
-      ],
-      "url": "https://example.jp/tech/2026/12/23/stateless-cloud-batch",
-      "tags": [
-        "cloud_run",
-        "serverless",
-        "architecture"
+        "low_power"
       ],
       "edition": "2026-12-23-morning"
     }

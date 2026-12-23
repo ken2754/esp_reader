@@ -1,56 +1,68 @@
 {
   "schema_version": 1,
   "revision": 4,
-  "updated_at": "2026-12-23T09:00:00Z",
+  "updated_at": "2026-12-22T19:00:00Z",
   "last_device_revision": 7,
   "max_active_topics": 12,
   "max_new_per_run": 3,
   "topics": [
     {
-      "topic": "esp32",
-      "label": "ESP32 / 低消費電力マイコン",
+      "topic": "quantum_gravity",
+      "label": "量子重力・時空の創発",
       "status": "active",
       "weight": 0.85,
       "source_article_ids": [
-        "20261223-news-001"
+        "20261223-phys-001"
       ],
-      "promoted_at": "2026-12-23T09:00:00Z",
-      "last_boosted_at": "2026-12-23T09:00:00Z",
+      "promoted_at": "2026-12-22T19:00:00Z",
+      "last_boosted_at": "2026-12-22T19:00:00Z",
       "removed_at": null
     },
     {
-      "topic": "epaper",
-      "label": "E-Paper & Typography",
+      "topic": "zmk_firmware",
+      "label": "ZMKキーボード / ESP32工作",
       "status": "active",
       "weight": 0.8,
       "source_article_ids": [
-        "20261223-news-002"
+        "20261223-maker-001"
       ],
-      "promoted_at": "2026-12-23T09:00:00Z",
-      "last_boosted_at": "2026-12-23T09:00:00Z",
+      "promoted_at": "2026-12-22T19:00:00Z",
+      "last_boosted_at": "2026-12-22T19:00:00Z",
       "removed_at": null
     },
     {
-      "topic": "battery_tech",
-      "label": "Solid-State Batteries",
+      "topic": "esp32",
+      "label": "ESP32 / 電子ペーパー省電力",
+      "status": "active",
+      "weight": 0.75,
+      "source_article_ids": [
+        "20261223-maker-001"
+      ],
+      "promoted_at": "2026-12-21T19:00:00Z",
+      "last_boosted_at": "2026-12-22T19:00:00Z",
+      "removed_at": null
+    },
+    {
+      "topic": "solid_state_battery",
+      "label": "全固体電池",
       "status": "decayed",
       "weight": 0.1,
       "source_article_ids": [
-        "20261210-news-004"
+        "20261210-maker-004"
       ],
-      "promoted_at": "2026-12-10T09:00:00Z",
-      "last_boosted_at": "2026-12-10T09:00:00Z",
+      "promoted_at": "2026-12-10T19:00:00Z",
+      "last_boosted_at": "2026-12-10T19:00:00Z",
       "removed_at": null
     },
     {
-      "topic": "serverless",
-      "label": "Serverless Batch",
+      "topic": "minatomirai",
+      "label": "みなとみらいイベント",
       "status": "removed",
       "weight": 0.0,
       "source_article_ids": [],
-      "promoted_at": "2026-12-21T09:00:00Z",
-      "last_boosted_at": "2026-12-21T09:00:00Z",
-      "removed_at": "2026-12-23T09:00:00Z"
+      "promoted_at": "2026-12-20T19:00:00Z",
+      "last_boosted_at": "2026-12-20T19:00:00Z",
+      "removed_at": "2026-12-22T19:00:00Z"
     }
   ]
 }

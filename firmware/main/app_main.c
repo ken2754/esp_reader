@@ -36,12 +36,12 @@ static wifi_sync_config_t s_sync_cfg;
 /* 2025-01-01T00:00:00Z: treat RTC earlier than this as unsynced (8h fallback) */
 #define APP_MIN_VALID_EPOCH_SEC  1735689600LL
 #define APP_NIGHTLY_SYNC_HOUR    4
-#define APP_NIGHTLY_SYNC_MINUTE  5
+#define APP_NIGHTLY_SYNC_MINUTE  30
 #define APP_IDLE_SLEEP_MS        60000u
 
 static bool run_wifi_sync_cycle(const char *reason)
 {
-    ESP_LOGI(TAG, "Starting Wi-Fi + Drive sync (%s)", reason);
+    ESP_LOGI(TAG, "Starting Wi-Fi + Sync API cycle (%s)", reason);
     if (!wifi_sync_load_config_from_nvs(&s_sync_cfg)) {
         ESP_LOGW(TAG, "Sync skipped: NVS 'secrets' config incomplete or missing");
         return false;
@@ -51,11 +51,32 @@ static bool run_wifi_sync_cycle(const char *reason)
                                                 &s_digest,
                                                 &s_state,
                                                 &s_layout_cache);
-    ESP_LOGI(TAG, "Sync done: wifi=%d sntp=%d state_up=%d digest_dl=%d conflict=%d articles=%u",
+    ESP_LOGI(TAG,
+             "Sync done: wifi=%d sntp=%d state_up=%d digest_dl=%d not_mod=%d conflict=%d articles=%u",
              res.wifi_connected, res.sntp_synced, res.state_uploaded,
-             res.digest_downloaded, res.conflict_detected,
+             res.digest_downloaded, res.digest_not_modified, res.conflict_detected,
              (unsigned)s_digest.article_count);
     return res.digest_downloaded;
+}
+
+static void enter_nightly_deep_sleep(const char *reason)
+{
+    if (s_state.dirty) {
+        storage_save_state_file(
+            STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME, &s_state);
+    }
+    epd_hal_sleep(&s_epd);
+    storage_unmount();
+    input_driver_prepare_sleep();
+
+    time_t now = time(NULL);
+    int64_t now_utc = ((int64_t)now >= APP_MIN_VALID_EPOCH_SEC) ? (int64_t)now : 0;
+    uint64_t sleep_sec = wifi_sync_seconds_until_next_jst(
+        now_utc, APP_NIGHTLY_SYNC_HOUR, APP_NIGHTLY_SYNC_MINUTE);
+    ESP_LOGI(TAG, "%s; entering deep sleep for %llu s (next %02d:%02d JST)",
+             reason, (unsigned long long)sleep_sec,
+             APP_NIGHTLY_SYNC_HOUR, APP_NIGHTLY_SYNC_MINUTE);
+    wifi_sync_enter_deep_sleep(sleep_sec);
 }
 #endif
 
@@ -89,8 +110,10 @@ void app_main(void)
 #ifdef ESP_PLATFORM
     esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
     if (wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
-        /* (a) Scheduled nightly 04:05 JST wake-up */
+        /* (a) Scheduled nightly 04:30 JST wake-up: sync, render fresh List, immediately sleep */
         run_wifi_sync_cycle("scheduled timer wake");
+        ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
+        enter_nightly_deep_sleep("Nightly 04:30 JST sync complete");
     } else if (s_digest.article_count == 0) {
         /* (b) First cold boot / empty SD card: fetch initial digest automatically */
         run_wifi_sync_cycle("no local digest on SD");
@@ -108,7 +131,7 @@ void app_main(void)
         bool manual_sync = input_driver_sync_requested(&s_input);
 
         if (manual_sync) {
-            /* (c) Manual Wi-Fi + Drive sync triggered via BOOT 2s long-press */
+            /* (c) Manual Wi-Fi + Sync API sync triggered via BOOT 2s long-press */
             idle_ticks = 0;
             if (s_state.dirty) {
                 storage_save_state_file(
@@ -129,21 +152,7 @@ void app_main(void)
         } else {
             idle_ticks++;
             if (idle_ticks >= idle_sleep_threshold) {
-                if (s_state.dirty) {
-                    storage_save_state_file(
-                        STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME, &s_state);
-                }
-                epd_hal_sleep(&s_epd);
-                storage_unmount();
-                input_driver_prepare_sleep();
-
-                time_t now = time(NULL);
-                int64_t now_utc = ((int64_t)now >= APP_MIN_VALID_EPOCH_SEC) ? (int64_t)now : 0;
-                uint64_t sleep_sec = wifi_sync_seconds_until_next_jst(
-                    now_utc, APP_NIGHTLY_SYNC_HOUR, APP_NIGHTLY_SYNC_MINUTE);
-                ESP_LOGI(TAG, "Idle 60s; entering deep sleep for %llu s (next 04:05 JST)",
-                         (unsigned long long)sleep_sec);
-                wifi_sync_enter_deep_sleep(sleep_sec);
+                enter_nightly_deep_sleep("Idle 60s");
             }
         }
         vTaskDelay(pdMS_TO_TICKS(INPUT_POLL_INTERVAL_MS));

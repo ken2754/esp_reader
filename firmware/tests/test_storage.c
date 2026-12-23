@@ -19,6 +19,7 @@ static void test_parse_schema_examples_and_cache_invalidation(void)
     ASSERT_TRUE(digest.revision >= 1);
     ASSERT_TRUE(digest.article_count >= 1);
     ASSERT_TRUE(digest.articles[0].id[0] != '\0');
+    ASSERT_TRUE(digest.articles[0].category[0] != '\0');
     ASSERT_TRUE(digest.articles[0].title != NULL);
     ASSERT_TRUE(digest.articles[0].paragraph_count >= 1);
 
@@ -58,6 +59,30 @@ static void test_parse_schema_examples_and_cache_invalidation(void)
     digest_doc_free(&digest);
 }
 
+static void test_parse_article_category_and_omitted_default(void)
+{
+    digest_doc_t digest;
+    digest_doc_init(&digest);
+
+    const char *json =
+        "{\"schema_version\":1,\"edition\":\"2026-12-23-morning\","
+        "\"generated_at\":\"2026-12-23T06:00:00Z\",\"revision\":2,"
+        "\"articles\":["
+        "{\"id\":\"art_phys\",\"channel\":\"news\",\"category\":\"physics\","
+        "\"source\":\"S1\",\"title\":\"T1\",\"lead\":\"L1\",\"paragraphs\":[\"P1\"],"
+        "\"url\":\"https://example.com/1\",\"tags\":[\"physics\"],\"edition\":\"2026-12-23-morning\"},"
+        "{\"id\":\"art_legacy\",\"channel\":\"news\","
+        "\"source\":\"S2\",\"title\":\"T2\",\"lead\":\"L2\",\"paragraphs\":[\"P2\"],"
+        "\"url\":\"https://example.com/2\",\"tags\":[],\"edition\":\"2026-12-23-morning\"}"
+        "]}";
+    ASSERT_TRUE(storage_parse_digest_json(json, strlen(json), &digest, NULL));
+    ASSERT_EQ(digest.article_count, 2);
+    ASSERT_STR_EQ(digest.articles[0].category, "physics");
+    ASSERT_STR_EQ(digest.articles[1].category, "");
+
+    digest_doc_free(&digest);
+}
+
 static void test_reject_invalid_digest_and_images(void)
 {
     digest_doc_t digest;
@@ -67,7 +92,7 @@ static void test_reject_invalid_digest_and_images(void)
     const char *with_image =
         "{\"schema_version\":1,\"edition\":\"2026-12-23-morning\","
         "\"generated_at\":\"2026-12-23T06:00:00Z\",\"revision\":1,"
-        "\"articles\":[{\"id\":\"art_1234\",\"channel\":\"news\",\"source\":\"S\","
+        "\"articles\":[{\"id\":\"art_1234\",\"channel\":\"news\",\"category\":\"physics\",\"source\":\"S\","
         "\"title\":\"T\",\"lead\":\"L\",\"paragraphs\":[\"P\"],"
         "\"url\":\"https://example.com\",\"tags\":[\"t\"],\"edition\":\"2026-12-23-morning\","
         "\"image_url\":\"https://example.com/a.jpg\"}]}";
@@ -85,5 +110,6 @@ static void test_reject_invalid_digest_and_images(void)
 void run_storage_tests(void)
 {
     RUN_TEST(test_parse_schema_examples_and_cache_invalidation);
+    RUN_TEST(test_parse_article_category_and_omitted_default);
     RUN_TEST(test_reject_invalid_digest_and_images);
 }

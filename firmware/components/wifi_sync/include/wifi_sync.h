@@ -15,38 +15,29 @@ extern "C" {
 #define WIFI_SYNC_NVS_NAMESPACE      "secrets"
 #define WIFI_SYNC_NVS_KEY_SSID       "wifi_ssid"
 #define WIFI_SYNC_NVS_KEY_PASS       "wifi_pass"
-#define WIFI_SYNC_NVS_KEY_OAUTH_CID  "oauth_cid"
-#define WIFI_SYNC_NVS_KEY_OAUTH_CSEC "oauth_csec"
-#define WIFI_SYNC_NVS_KEY_OAUTH_RTOK "oauth_rtok"
-#define WIFI_SYNC_NVS_KEY_DIGEST_ID  "drv_digest_id"
-#define WIFI_SYNC_NVS_KEY_STATE_ID   "drv_state_id"
+#define WIFI_SYNC_NVS_KEY_API_URL    "api_base_url"
+#define WIFI_SYNC_NVS_KEY_API_TOKEN  "api_token"
 
 /**
- * Configuration for nightly Wi-Fi + Google Drive sync.
+ * Configuration for nightly Wi-Fi + Cloud Run Sync API synchronization.
  *
  * Populate via `wifi_sync_load_config_from_nvs(&cfg)` at runtime from the
  * `"secrets"` NVS namespace (never hardcode credentials in source control).
  */
 typedef struct {
-    const char *wifi_ssid;           /**< NVS key: "wifi_ssid" */
-    const char *wifi_password;       /**< NVS key: "wifi_pass" */
-    const char *oauth_client_id;     /**< NVS key: "oauth_cid" */
-    const char *oauth_client_secret; /**< NVS key: "oauth_csec" */
-    const char *oauth_refresh_token; /**< NVS key: "oauth_rtok" */
-    const char *drive_digest_id;     /**< NVS key: "drv_digest_id" */
-    const char *drive_state_id;      /**< NVS key: "drv_state_id" */
-    const char *local_digest_path;   /**< e.g. "/littlefs/digest_latest.json" */
-    const char *local_state_path;    /**< e.g. "/littlefs/device_state.json" */
-    uint32_t sntp_timeout_ms;        /**< SNTP sync timeout (default 10000 ms) */
+    const char *wifi_ssid;         /**< NVS key: "wifi_ssid" */
+    const char *wifi_password;     /**< NVS key: "wifi_pass" */
+    const char *api_base_url;      /**< NVS key: "api_base_url" (trailing '/' stripped) */
+    const char *api_token;         /**< NVS key: "api_token" (Bearer token) */
+    const char *local_digest_path; /**< e.g. "/sdcard/digest_latest.json" */
+    const char *local_state_path;  /**< e.g. "/sdcard/device_state.json" */
+    uint32_t sntp_timeout_ms;      /**< SNTP sync timeout (default 10000 ms) */
 
     /* Backing storage populated by wifi_sync_load_config_from_nvs() */
     char _buf_wifi_ssid[64];
     char _buf_wifi_password[96];
-    char _buf_oauth_client_id[160];
-    char _buf_oauth_client_secret[128];
-    char _buf_oauth_refresh_token[512];
-    char _buf_drive_digest_id[96];
-    char _buf_drive_state_id[96];
+    char _buf_api_base_url[256];
+    char _buf_api_token[128];
 } wifi_sync_config_t;
 
 typedef struct {
@@ -54,12 +45,14 @@ typedef struct {
     bool sntp_synced;
     bool state_uploaded;
     bool digest_downloaded;
-    bool conflict_detected; /**< Set if Drive returned HTTP 412 (If-Match ETag mismatch) */
+    bool digest_not_modified; /**< Set if Sync API returned HTTP 304 Not Modified */
+    bool conflict_detected;   /**< Set if Sync API returned HTTP 409 Conflict */
 } wifi_sync_result_t;
 
 /**
- * Load Wi-Fi, Google OAuth2, and Google Drive file IDs from NVS namespace
- * `"secrets"` into `out_cfg` and populate default local paths and SNTP timeout.
+ * Load Wi-Fi credentials and Cloud Run Sync API settings (4 keys) from NVS
+ * namespace `"secrets"` into `out_cfg`, stripping any trailing `'/'` from
+ * `api_base_url`, and populate default local paths and SNTP timeout.
  *
  * Callers may override `local_digest_path`, `local_state_path`, or
  * `sntp_timeout_ms` after this call returns.
@@ -70,16 +63,20 @@ typedef struct {
 bool wifi_sync_load_config_from_nvs(wifi_sync_config_t *out_cfg);
 
 /**
- * Execute one nightly sync cycle:
+ * Execute one sync cycle against the Cloud Run Sync API:
  *   1. Connect Wi-Fi STA (with EventGroup, retries, 20s timeout).
  *   2. Sync wall-clock time via SNTP (`pool.ntp.org`, TZ=JST-9, year >= 2025).
- *   3. Exchange OAuth2 refresh token for short-lived access token via HTTPS POST.
- *   4. If `state->dirty`, serialize `device_state.json` locally and PATCH it to
- *      Google Drive, clearing `state->dirty` on HTTP 200.
- *   5. Download `digest_latest.json` from Google Drive to `<local_digest_path>.tmp`,
- *      atomically rename to `<local_digest_path>`, load via `storage_load_digest_file()`,
- *      update `state->edition` & `state->base_revision`, and invalidate `layout_cache`.
- *   6. Disconnect Wi-Fi and cleanly stop/deinit the radio before returning.
+ *   3. If `state->dirty`, serialize `device_state.json` locally and send
+ *      `PUT <api_base_url>/v1/state` with `Authorization: Bearer <api_token>`
+ *      and `Content-Type: application/json` (`200` clears `state->dirty`;
+ *      `409` sets `result.conflict_detected = true`).
+ *   4. Request `GET <api_base_url>/v1/digest?since_revision=<current_rev>` with
+ *      `Authorization: Bearer <api_token>`:
+ *      - `304`: already up to date (`digest_not_modified = true`, `digest_downloaded = false`).
+ *      - `200`: stream to `<local_digest_path>.tmp`, atomically rename to
+ *        `<local_digest_path>`, load via `storage_load_digest_file(..., layout_cache)`,
+ *        and update `state->edition` & `state->base_revision`.
+ *   5. Disconnect Wi-Fi and cleanly stop/deinit the radio before returning.
  */
 wifi_sync_result_t wifi_sync_run_once(const wifi_sync_config_t *cfg,
                                       digest_doc_t *digest,
@@ -104,15 +101,27 @@ uint64_t wifi_sync_seconds_until_next_jst(int64_t now_utc_sec,
                                           int target_min_jst);
 
 /**
- * Extract the string value of `key` from a JSON object into `out` (NUL-terminated).
- * Handles JSON string escapes and ignores matching key names appearing inside
- * string values. Returns true on success, false if missing, non-string, or
- * `out_sz` is insufficient.
+ * Strip trailing '/' characters from `url` in place.
  */
-bool wifi_sync_extract_json_string(const char *json,
-                                   const char *key,
-                                   char *out,
-                                   size_t out_sz);
+void wifi_sync_strip_trailing_slash(char *url);
+
+/**
+ * Build `<api_base_url>/v1/state` into `out` (stripping trailing '/' from base_url).
+ * Returns true on success, false if arguments are invalid or `out_cap` is too small.
+ */
+bool wifi_sync_build_state_url(const char *api_base_url,
+                               char *out,
+                               size_t out_cap);
+
+/**
+ * Build `<api_base_url>/v1/digest?since_revision=<since_revision>` into `out`
+ * (stripping trailing '/' from base_url).
+ * Returns true on success, false if arguments are invalid or `out_cap` is too small.
+ */
+bool wifi_sync_build_digest_url(const char *api_base_url,
+                                uint32_t since_revision,
+                                char *out,
+                                size_t out_cap);
 
 #ifdef __cplusplus
 }

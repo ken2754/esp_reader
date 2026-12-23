@@ -58,7 +58,7 @@ uint64_t wifi_sync_seconds_until_next_jst(int64_t now_utc_sec,
     if (target_hour_jst < 0 || target_hour_jst > 23 ||
         target_min_jst < 0 || target_min_jst > 59) {
         target_hour_jst = 4;
-        target_min_jst = 5;
+        target_min_jst = 30;
     }
 
     int64_t now_jst = now_utc_sec + k_jst_offset_sec;
@@ -75,156 +75,73 @@ uint64_t wifi_sync_seconds_until_next_jst(int64_t now_utc_sec,
     return (uint64_t)delta;
 }
 
-static int hex_digit_value(char c)
+void wifi_sync_strip_trailing_slash(char *url)
 {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-    return -1;
-}
-
-static void append_byte_checked(char *out, size_t out_sz, size_t *pos,
-                                char b, bool *overflowed)
-{
-    if (!out || out_sz == 0) {
+    if (!url) {
         return;
     }
-    if (*pos + 1 < out_sz) {
-        out[*pos] = b;
-        (*pos)++;
-    } else if (overflowed) {
-        *overflowed = true;
+    size_t len = strlen(url);
+    while (len > 0 && url[len - 1] == '/') {
+        url[--len] = '\0';
     }
 }
 
-static void append_utf8_bmp(char *out, size_t out_sz, size_t *pos,
-                            uint32_t cp, bool *overflowed)
+static size_t base_url_trimmed_len(const char *api_base_url)
 {
-    if (cp <= 0x7Fu) {
-        append_byte_checked(out, out_sz, pos, (char)cp, overflowed);
-    } else if (cp <= 0x7FFu) {
-        append_byte_checked(out, out_sz, pos, (char)(0xC0u | (cp >> 6)), overflowed);
-        append_byte_checked(out, out_sz, pos, (char)(0x80u | (cp & 0x3Fu)), overflowed);
-    } else {
-        append_byte_checked(out, out_sz, pos, (char)(0xE0u | (cp >> 12)), overflowed);
-        append_byte_checked(out, out_sz, pos, (char)(0x80u | ((cp >> 6) & 0x3Fu)), overflowed);
-        append_byte_checked(out, out_sz, pos, (char)(0x80u | (cp & 0x3Fu)), overflowed);
+    if (!api_base_url) {
+        return 0;
     }
+    size_t len = strlen(api_base_url);
+    while (len > 0 && api_base_url[len - 1] == '/') {
+        len--;
+    }
+    return len;
 }
 
-static bool parse_json_quoted_string(const char **cursor,
-                                     char *out,
-                                     size_t out_sz,
-                                     bool *overflowed)
+bool wifi_sync_build_state_url(const char *api_base_url,
+                               char *out,
+                               size_t out_cap)
 {
-    const char *p = *cursor;
-    size_t pos = 0;
-    if (overflowed) {
-        *overflowed = false;
-    }
-    if (*p != '"') {
-        return false;
-    }
-    p++; /* skip opening quote */
-
-    while (*p != '\0') {
-        if (*p == '"') {
-            if (out && out_sz > 0) {
-                out[pos] = '\0';
-            }
-            *cursor = p + 1;
-            return true;
-        }
-        if (*p == '\\') {
-            p++;
-            if (*p == '\0') {
-                return false;
-            }
-            switch (*p) {
-                case '"':  append_byte_checked(out, out_sz, &pos, '"', overflowed); break;
-                case '\\': append_byte_checked(out, out_sz, &pos, '\\', overflowed); break;
-                case '/':  append_byte_checked(out, out_sz, &pos, '/', overflowed); break;
-                case 'b':  append_byte_checked(out, out_sz, &pos, '\b', overflowed); break;
-                case 'f':  append_byte_checked(out, out_sz, &pos, '\f', overflowed); break;
-                case 'n':  append_byte_checked(out, out_sz, &pos, '\n', overflowed); break;
-                case 'r':  append_byte_checked(out, out_sz, &pos, '\r', overflowed); break;
-                case 't':  append_byte_checked(out, out_sz, &pos, '\t', overflowed); break;
-                case 'u': {
-                    int h0 = hex_digit_value(p[1]);
-                    int h1 = (h0 >= 0) ? hex_digit_value(p[2]) : -1;
-                    int h2 = (h1 >= 0) ? hex_digit_value(p[3]) : -1;
-                    int h3 = (h2 >= 0) ? hex_digit_value(p[4]) : -1;
-                    if (h3 < 0) {
-                        return false;
-                    }
-                    uint32_t cp = ((uint32_t)h0 << 12) | ((uint32_t)h1 << 8) |
-                                  ((uint32_t)h2 << 4) | (uint32_t)h3;
-                    append_utf8_bmp(out, out_sz, &pos, cp, overflowed);
-                    p += 4;
-                    break;
-                }
-                default:
-                    return false;
-            }
-            p++;
-        } else {
-            append_byte_checked(out, out_sz, &pos, *p, overflowed);
-            p++;
-        }
-    }
-    return false; /* unterminated string */
-}
-
-static const char *skip_json_ws(const char *p)
-{
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
-        p++;
-    }
-    return p;
-}
-
-bool wifi_sync_extract_json_string(const char *json,
-                                   const char *key,
-                                   char *out,
-                                   size_t out_sz)
-{
-    if (!json || !key || key[0] == '\0' || !out || out_sz == 0) {
+    if (!api_base_url || !out || out_cap == 0) {
         return false;
     }
     out[0] = '\0';
-
-    const char *p = json;
-    while (*p != '\0') {
-        if (*p == '"') {
-            char cand_key[128];
-            bool key_overflow = false;
-            if (!parse_json_quoted_string(&p, cand_key, sizeof(cand_key), &key_overflow)) {
-                return false;
-            }
-            p = skip_json_ws(p);
-            if (*p == ':') {
-                p = skip_json_ws(p + 1);
-                if (!key_overflow && strcmp(cand_key, key) == 0) {
-                    if (*p != '"') {
-                        return false;
-                    }
-                    bool val_overflow = false;
-                    if (!parse_json_quoted_string(&p, out, out_sz, &val_overflow) || val_overflow) {
-                        out[0] = '\0';
-                        return false;
-                    }
-                    return true;
-                }
-            }
-        } else {
-            p++;
-        }
+    size_t base_len = base_url_trimmed_len(api_base_url);
+    if (base_len == 0) {
+        return false;
     }
-    return false;
+    int n = snprintf(out, out_cap, "%.*s/v1/state", (int)base_len, api_base_url);
+    if (n <= 0 || (size_t)n >= out_cap) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+bool wifi_sync_build_digest_url(const char *api_base_url,
+                                uint32_t since_revision,
+                                char *out,
+                                size_t out_cap)
+{
+    if (!api_base_url || !out || out_cap == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    size_t base_len = base_url_trimmed_len(api_base_url);
+    if (base_len == 0) {
+        return false;
+    }
+    int n = snprintf(out, out_cap, "%.*s/v1/digest?since_revision=%u",
+                     (int)base_len, api_base_url, (unsigned)since_revision);
+    if (n <= 0 || (size_t)n >= out_cap) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
 }
 
 /* =========================================================================
- * NVS secrets loader
+ * NVS secrets loader (4 keys: wifi_ssid, wifi_pass, api_base_url, api_token)
  * ========================================================================= */
 
 #ifdef ESP_PLATFORM
@@ -274,25 +191,21 @@ bool wifi_sync_load_config_from_nvs(wifi_sync_config_t *out_cfg)
                            out_cfg->_buf_wifi_ssid, sizeof(out_cfg->_buf_wifi_ssid), false);
     ok &= nvs_read_str_key(h, WIFI_SYNC_NVS_KEY_PASS,
                            out_cfg->_buf_wifi_password, sizeof(out_cfg->_buf_wifi_password), true);
-    ok &= nvs_read_str_key(h, WIFI_SYNC_NVS_KEY_OAUTH_CID,
-                           out_cfg->_buf_oauth_client_id, sizeof(out_cfg->_buf_oauth_client_id), false);
-    ok &= nvs_read_str_key(h, WIFI_SYNC_NVS_KEY_OAUTH_CSEC,
-                           out_cfg->_buf_oauth_client_secret, sizeof(out_cfg->_buf_oauth_client_secret), false);
-    ok &= nvs_read_str_key(h, WIFI_SYNC_NVS_KEY_OAUTH_RTOK,
-                           out_cfg->_buf_oauth_refresh_token, sizeof(out_cfg->_buf_oauth_refresh_token), false);
-    ok &= nvs_read_str_key(h, WIFI_SYNC_NVS_KEY_DIGEST_ID,
-                           out_cfg->_buf_drive_digest_id, sizeof(out_cfg->_buf_drive_digest_id), false);
-    ok &= nvs_read_str_key(h, WIFI_SYNC_NVS_KEY_STATE_ID,
-                           out_cfg->_buf_drive_state_id, sizeof(out_cfg->_buf_drive_state_id), false);
+    ok &= nvs_read_str_key(h, WIFI_SYNC_NVS_KEY_API_URL,
+                           out_cfg->_buf_api_base_url, sizeof(out_cfg->_buf_api_base_url), false);
+    ok &= nvs_read_str_key(h, WIFI_SYNC_NVS_KEY_API_TOKEN,
+                           out_cfg->_buf_api_token, sizeof(out_cfg->_buf_api_token), false);
     nvs_close(h);
+
+    wifi_sync_strip_trailing_slash(out_cfg->_buf_api_base_url);
+    if (out_cfg->_buf_api_base_url[0] == '\0') {
+        ok = false;
+    }
 
     out_cfg->wifi_ssid = out_cfg->_buf_wifi_ssid;
     out_cfg->wifi_password = out_cfg->_buf_wifi_password;
-    out_cfg->oauth_client_id = out_cfg->_buf_oauth_client_id;
-    out_cfg->oauth_client_secret = out_cfg->_buf_oauth_client_secret;
-    out_cfg->oauth_refresh_token = out_cfg->_buf_oauth_refresh_token;
-    out_cfg->drive_digest_id = out_cfg->_buf_drive_digest_id;
-    out_cfg->drive_state_id = out_cfg->_buf_drive_state_id;
+    out_cfg->api_base_url = out_cfg->_buf_api_base_url;
+    out_cfg->api_token = out_cfg->_buf_api_token;
     return ok;
 #else
     return false;
@@ -315,39 +228,6 @@ static void format_utc_rfc3339(char *out, size_t cap)
 }
 
 #ifdef ESP_PLATFORM
-static size_t url_encode_component(const char *src, char *dst, size_t dst_cap)
-{
-    static const char k_hex[] = "0123456789ABCDEF";
-    if (!src || !dst || dst_cap == 0) {
-        return 0;
-    }
-    size_t pos = 0;
-    for (const unsigned char *p = (const unsigned char *)src; *p != '\0'; p++) {
-        unsigned char c = *p;
-        bool unreserved = (c >= 'A' && c <= 'Z') ||
-                          (c >= 'a' && c <= 'z') ||
-                          (c >= '0' && c <= '9') ||
-                          c == '-' || c == '_' || c == '.' || c == '~';
-        if (unreserved) {
-            if (pos + 1 >= dst_cap) {
-                dst[0] = '\0';
-                return 0;
-            }
-            dst[pos++] = (char)c;
-        } else {
-            if (pos + 3 >= dst_cap) {
-                dst[0] = '\0';
-                return 0;
-            }
-            dst[pos++] = '%';
-            dst[pos++] = k_hex[(c >> 4) & 0x0Fu];
-            dst[pos++] = k_hex[c & 0x0Fu];
-        }
-    }
-    dst[pos] = '\0';
-    return pos;
-}
-
 static void wifi_event_handler(void *arg,
                                esp_event_base_t event_base,
                                int32_t event_id,
@@ -534,106 +414,12 @@ static bool sync_sntp_time(const wifi_sync_config_t *cfg)
 #endif
 }
 
-static bool oauth2_fetch_access_token(const wifi_sync_config_t *cfg,
-                                      char *out_token,
-                                      size_t out_cap)
+static bool api_upload_device_state(const wifi_sync_config_t *cfg,
+                                    device_state_t *state,
+                                    bool *out_conflict)
 {
-    if (!cfg || !cfg->oauth_client_id || cfg->oauth_client_id[0] == '\0' ||
-        !cfg->oauth_client_secret || cfg->oauth_client_secret[0] == '\0' ||
-        !cfg->oauth_refresh_token || cfg->oauth_refresh_token[0] == '\0' ||
-        !out_token || out_cap == 0) {
-        return false;
-    }
-    out_token[0] = '\0';
-
-#ifdef ESP_PLATFORM
-    char *enc_cid = (char *)malloc(512u);
-    char *enc_csec = (char *)malloc(384u);
-    char *enc_rtok = (char *)malloc(1536u);
-    char *post_body = (char *)malloc(2560u);
-    char *resp_buf = (char *)malloc(4096u);
-    if (!enc_cid || !enc_csec || !enc_rtok || !post_body || !resp_buf) {
-        free(enc_cid);
-        free(enc_csec);
-        free(enc_rtok);
-        free(post_body);
-        free(resp_buf);
-        return false;
-    }
-
-    bool ok = false;
-    if (url_encode_component(cfg->oauth_client_id, enc_cid, 512u) > 0 &&
-        url_encode_component(cfg->oauth_client_secret, enc_csec, 384u) > 0 &&
-        url_encode_component(cfg->oauth_refresh_token, enc_rtok, 1536u) > 0) {
-        int body_len = snprintf(
-            post_body, 2560u,
-            "client_id=%s&client_secret=%s&refresh_token=%s&grant_type=refresh_token",
-            enc_cid, enc_csec, enc_rtok);
-        if (body_len > 0 && body_len < 2560) {
-            esp_http_client_config_t http_cfg = {
-                .url = "https://oauth2.googleapis.com/token",
-                .method = HTTP_METHOD_POST,
-                .crt_bundle_attach = esp_crt_bundle_attach,
-                .timeout_ms = 20000,
-                .buffer_size = 2048,
-                .buffer_size_tx = 2048,
-            };
-            esp_http_client_handle_t client = esp_http_client_init(&http_cfg);
-            if (client) {
-                esp_http_client_set_header(client, "Content-Type",
-                                           "application/x-www-form-urlencoded");
-                esp_err_t err = esp_http_client_open(client, body_len);
-                if (err == ESP_OK) {
-                    int written = esp_http_client_write(client, post_body, body_len);
-                    if (written == body_len && esp_http_client_fetch_headers(client) >= 0) {
-                        int status = esp_http_client_get_status_code(client);
-                        size_t total = 0;
-                        while (total + 1 < 4096u) {
-                            int r = esp_http_client_read(client, resp_buf + total,
-                                                         (int)(4096u - 1u - total));
-                            if (r <= 0) {
-                                break;
-                            }
-                            total += (size_t)r;
-                        }
-                        resp_buf[total] = '\0';
-                        if (status == 200) {
-                            ok = wifi_sync_extract_json_string(
-                                resp_buf, "access_token", out_token, out_cap);
-                            if (!ok) {
-                                ESP_LOGE(TAG, "OAuth2 response missing access_token");
-                            }
-                        } else {
-                            ESP_LOGE(TAG, "OAuth2 token refresh failed: HTTP %d", status);
-                        }
-                    }
-                    esp_http_client_close(client);
-                } else {
-                    ESP_LOGE(TAG, "OAuth2 HTTP open failed: %s", esp_err_to_name(err));
-                }
-                esp_http_client_cleanup(client);
-            }
-        }
-    }
-
-    free(enc_cid);
-    free(enc_csec);
-    free(enc_rtok);
-    free(post_body);
-    free(resp_buf);
-    return ok;
-#else
-    return false;
-#endif
-}
-
-static bool drive_upload_device_state(const wifi_sync_config_t *cfg,
-                                      const char *access_token,
-                                      device_state_t *state,
-                                      bool *out_conflict)
-{
-    if (!cfg || !cfg->drive_state_id || cfg->drive_state_id[0] == '\0' ||
-        !access_token || access_token[0] == '\0' || !state) {
+    if (!cfg || !cfg->api_base_url || cfg->api_base_url[0] == '\0' ||
+        !cfg->api_token || cfg->api_token[0] == '\0' || !state) {
         return false;
     }
     if (out_conflict) {
@@ -659,83 +445,78 @@ static bool drive_upload_device_state(const wifi_sync_config_t *cfg,
 
     bool ok = false;
 #ifdef ESP_PLATFORM
-    char url[256];
-    int url_len = snprintf(
-        url, sizeof(url),
-        "https://www.googleapis.com/upload/drive/v3/files/%s?uploadType=media",
-        cfg->drive_state_id);
+    char url[320];
+    if (wifi_sync_build_state_url(cfg->api_base_url, url, sizeof(url))) {
+        size_t auth_cap = strlen(cfg->api_token) + 16u;
+        char *auth_hdr = (char *)malloc(auth_cap);
+        if (auth_hdr) {
+            snprintf(auth_hdr, auth_cap, "Bearer %s", cfg->api_token);
 
-    size_t auth_cap = strlen(access_token) + 16u;
-    char *auth_hdr = (char *)malloc(auth_cap);
-    if (url_len > 0 && (size_t)url_len < sizeof(url) && auth_hdr) {
-        snprintf(auth_hdr, auth_cap, "Bearer %s", access_token);
-
-        esp_http_client_config_t http_cfg = {
-            .url = url,
-            .method = HTTP_METHOD_PATCH,
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .timeout_ms = 20000,
-            .buffer_size = 2048,
-            .buffer_size_tx = 2048,
-        };
-        esp_http_client_handle_t client = esp_http_client_init(&http_cfg);
-        if (client) {
-            esp_http_client_set_header(client, "Authorization", auth_hdr);
-            esp_http_client_set_header(client, "Content-Type", "application/json");
-            esp_err_t err = esp_http_client_open(client, (int)len);
-            if (err == ESP_OK) {
-                size_t sent = 0;
-                bool write_ok = true;
-                while (sent < len) {
-                    int w = esp_http_client_write(client, payload + sent, (int)(len - sent));
-                    if (w <= 0) {
-                        write_ok = false;
-                        break;
-                    }
-                    sent += (size_t)w;
-                }
-                if (write_ok && esp_http_client_fetch_headers(client) >= 0) {
-                    int status = esp_http_client_get_status_code(client);
-                    if (status == 200) {
-                        ok = true;
-                        ESP_LOGI(TAG, "Uploaded device_state.json (%u bytes) to Drive",
-                                 (unsigned)len);
-                    } else if (status == 412) {
-                        if (out_conflict) {
-                            *out_conflict = true;
+            esp_http_client_config_t http_cfg = {
+                .url = url,
+                .method = HTTP_METHOD_PUT,
+                .crt_bundle_attach = esp_crt_bundle_attach,
+                .timeout_ms = 20000,
+                .buffer_size = 2048,
+                .buffer_size_tx = 2048,
+            };
+            esp_http_client_handle_t client = esp_http_client_init(&http_cfg);
+            if (client) {
+                esp_http_client_set_header(client, "Authorization", auth_hdr);
+                esp_http_client_set_header(client, "Content-Type", "application/json");
+                esp_err_t err = esp_http_client_open(client, (int)len);
+                if (err == ESP_OK) {
+                    size_t sent = 0;
+                    bool write_ok = true;
+                    while (sent < len) {
+                        int w = esp_http_client_write(client, payload + sent, (int)(len - sent));
+                        if (w <= 0) {
+                            write_ok = false;
+                            break;
                         }
-                        ESP_LOGW(TAG, "Drive state upload conflict (HTTP 412)");
-                    } else if (status == 404) {
-                        ESP_LOGE(TAG,
-                                 "Drive state upload failed: HTTP 404 (check NVS drv_state_id '%s' "
-                                 "and ensure OAuth2 refresh token uses full 'drive' scope, not 'drive.file')",
-                                 cfg->drive_state_id);
-                    } else {
-                        ESP_LOGE(TAG, "Drive state upload failed: HTTP %d", status);
+                        sent += (size_t)w;
                     }
+                    if (write_ok && esp_http_client_fetch_headers(client) >= 0) {
+                        int status = esp_http_client_get_status_code(client);
+                        if (status == 200) {
+                            ok = true;
+                            ESP_LOGI(TAG, "Uploaded device_state.json (%u bytes) to Sync API",
+                                     (unsigned)len);
+                        } else if (status == 409) {
+                            if (out_conflict) {
+                                *out_conflict = true;
+                            }
+                            ESP_LOGW(TAG, "Sync API state upload conflict (HTTP 409)");
+                        } else {
+                            ESP_LOGE(TAG, "Sync API state upload failed: HTTP %d", status);
+                        }
+                    }
+                    esp_http_client_close(client);
+                } else {
+                    ESP_LOGE(TAG, "Sync API state HTTP open failed: %s", esp_err_to_name(err));
                 }
-                esp_http_client_close(client);
-            } else {
-                ESP_LOGE(TAG, "Drive upload HTTP open failed: %s", esp_err_to_name(err));
+                esp_http_client_cleanup(client);
             }
-            esp_http_client_cleanup(client);
+            free(auth_hdr);
         }
     }
-    free(auth_hdr);
 #endif
 
     free(payload);
     return ok;
 }
 
-static bool drive_download_digest(const wifi_sync_config_t *cfg,
-                                  const char *access_token,
-                                  digest_doc_t *digest,
-                                  device_state_t *state,
-                                  layout_cache_t *layout_cache)
+static bool api_download_digest(const wifi_sync_config_t *cfg,
+                                digest_doc_t *digest,
+                                device_state_t *state,
+                                layout_cache_t *layout_cache,
+                                bool *out_not_modified)
 {
-    if (!cfg || !cfg->drive_digest_id || cfg->drive_digest_id[0] == '\0' ||
-        !access_token || access_token[0] == '\0' || !digest || !state) {
+    if (out_not_modified) {
+        *out_not_modified = false;
+    }
+    if (!cfg || !cfg->api_base_url || cfg->api_base_url[0] == '\0' ||
+        !cfg->api_token || cfg->api_token[0] == '\0' || !digest || !state) {
         return false;
     }
 
@@ -750,16 +531,12 @@ static bool drive_download_digest(const wifi_sync_config_t *cfg,
         return false;
     }
 
-    char url[256];
-    int url_len = snprintf(
-        url, sizeof(url),
-        "https://www.googleapis.com/drive/v3/files/%s?alt=media",
-        cfg->drive_digest_id);
-    if (url_len <= 0 || (size_t)url_len >= sizeof(url)) {
+    char url[320];
+    if (!wifi_sync_build_digest_url(cfg->api_base_url, digest->revision, url, sizeof(url))) {
         return false;
     }
 
-    size_t auth_cap = strlen(access_token) + 16u;
+    size_t auth_cap = strlen(cfg->api_token) + 16u;
     char *auth_hdr = (char *)malloc(auth_cap);
     char *chunk = (char *)malloc(2048u);
     if (!auth_hdr || !chunk) {
@@ -767,7 +544,7 @@ static bool drive_download_digest(const wifi_sync_config_t *cfg,
         free(chunk);
         return false;
     }
-    snprintf(auth_hdr, auth_cap, "Bearer %s", access_token);
+    snprintf(auth_hdr, auth_cap, "Bearer %s", cfg->api_token);
 
     bool downloaded = false;
     esp_http_client_config_t http_cfg = {
@@ -785,7 +562,13 @@ static bool drive_download_digest(const wifi_sync_config_t *cfg,
         if (err == ESP_OK) {
             if (esp_http_client_fetch_headers(client) >= 0) {
                 int status = esp_http_client_get_status_code(client);
-                if (status == 200) {
+                if (status == 304) {
+                    if (out_not_modified) {
+                        *out_not_modified = true;
+                    }
+                    ESP_LOGI(TAG, "Digest already up to date (HTTP 304, rev=%u)",
+                             (unsigned)digest->revision);
+                } else if (status == 200) {
                     FILE *fp = fopen(tmp_path, "wb");
                     if (fp) {
                         size_t total = 0;
@@ -830,18 +613,13 @@ static bool drive_download_digest(const wifi_sync_config_t *cfg,
                     } else {
                         ESP_LOGE(TAG, "Failed to open %s for write", tmp_path);
                     }
-                } else if (status == 404) {
-                    ESP_LOGE(TAG,
-                             "Drive digest download failed: HTTP 404 (check NVS drv_digest_id '%s' "
-                             "and ensure OAuth2 refresh token uses full 'drive' scope, not 'drive.file')",
-                             cfg->drive_digest_id);
                 } else {
-                    ESP_LOGE(TAG, "Drive digest download failed: HTTP %d", status);
+                    ESP_LOGE(TAG, "Sync API digest download failed: HTTP %d", status);
                 }
             }
             esp_http_client_close(client);
         } else {
-            ESP_LOGE(TAG, "Drive download HTTP open failed: %s", esp_err_to_name(err));
+            ESP_LOGE(TAG, "Sync API digest HTTP open failed: %s", esp_err_to_name(err));
         }
         esp_http_client_cleanup(client);
     }
@@ -861,6 +639,9 @@ static bool drive_download_digest(const wifi_sync_config_t *cfg,
     strncpy(state->edition, digest->edition, sizeof(state->edition) - 1);
     state->edition[sizeof(state->edition) - 1] = '\0';
     state->base_revision = digest->revision;
+    if (cfg->local_state_path) {
+        storage_save_state_file(cfg->local_state_path, state);
+    }
     return true;
 #else
     (void)layout_cache;
@@ -891,22 +672,18 @@ wifi_sync_result_t wifi_sync_run_once(const wifi_sync_config_t *cfg,
 
     res.sntp_synced = sync_sntp_time(cfg);
 
-    char *access_token = (char *)malloc(1024u);
-    if (access_token && oauth2_fetch_access_token(cfg, access_token, 1024u)) {
-        if (state->dirty) {
-            res.state_uploaded = drive_upload_device_state(
-                cfg, access_token, state, &res.conflict_detected);
-            if (res.state_uploaded) {
-                state->dirty = false;
-                if (cfg->local_state_path) {
-                    storage_save_state_file(cfg->local_state_path, state);
-                }
+    if (state->dirty) {
+        res.state_uploaded = api_upload_device_state(cfg, state, &res.conflict_detected);
+        if (res.state_uploaded) {
+            state->dirty = false;
+            if (cfg->local_state_path) {
+                storage_save_state_file(cfg->local_state_path, state);
             }
         }
-        res.digest_downloaded = drive_download_digest(
-            cfg, access_token, digest, state, layout_cache);
     }
-    free(access_token);
+
+    res.digest_downloaded = api_download_digest(
+        cfg, digest, state, layout_cache, &res.digest_not_modified);
 
 #ifdef ESP_PLATFORM
     /* Always tear down Wi-Fi cleanly before returning to preserve battery */

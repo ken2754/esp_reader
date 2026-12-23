@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
   "edition": "2026-12-22-morning",
-  "generated_at": "2026-12-22T04:30:00Z",
+  "generated_at": "2026-12-22T04:00:00Z",
   "revision": 3,
   "articles": [
     {
       "id": "art_prev_epaper_01",
       "channel": "news",
+      "category": "maker",
       "source": "NHK News",
       "title": "電子ペーパー向け省電力ドライバの新仕様",
       "lead": "1bpp駆動に特化した省電力ドライバの仕様が公開されました。",
@@ -23,11 +24,12 @@
     {
       "id": "art_prev_old_02",
       "channel": "news",
+      "category": "physics",
       "source": "Tech News",
-      "title": "Legacy Topic Article",
-      "lead": "This article was previously starred and then unstarred.",
+      "title": "旧トピック検証用の記事",
+      "lead": "以前はスター付きだったが現在はスター解除された記事です。",
       "paragraphs": [
-        "This article was previously starred and then unstarred."
+        "以前はスター付きだったが現在はスター解除された記事です。"
       ],
       "url": "https://example.com/news/prev-old-02",
       "tags": [

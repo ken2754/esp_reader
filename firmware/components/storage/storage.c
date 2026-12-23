@@ -467,6 +467,8 @@ static bool jparse_article(json_cursor_t *c, digest_article_t *a)
             if (!jparse_string_buf(c, a->id, sizeof(a->id))) goto fail;
         } else if (strcmp(key, "channel") == 0) {
             if (!jparse_string_buf(c, a->channel, sizeof(a->channel))) goto fail;
+        } else if (strcmp(key, "category") == 0) {
+            if (!jparse_string_buf(c, a->category, sizeof(a->category))) goto fail;
         } else if (strcmp(key, "edition") == 0) {
             if (!jparse_string_buf(c, a->edition, sizeof(a->edition))) goto fail;
         } else if (strcmp(key, "source") == 0) {
