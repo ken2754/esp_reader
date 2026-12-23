@@ -22,12 +22,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# TODO(drive-scope): Confirm least-privilege Drive OAuth scope for your deployment:
-# - Use 'https://www.googleapis.com/auth/drive.file' if both the ESP32 device and
-#   this batch job share the same OAuth app and only access app-created files.
-# - Use 'https://www.googleapis.com/auth/drive' ONLY if a Service Account must read
-#   device_state.json uploaded by a separate user OAuth token inside the shared folder.
-DRIVE_SCOPES: tuple[str, ...] = ("https://www.googleapis.com/auth/drive.file",)
+# Service Account access to user-owned files in the shared dedicated folder
+# (e.g., device_state.json, digest_latest.json, topics_watch.json) requires the
+# 'drive' scope; access remains restricted to files explicitly shared with the SA.
+DRIVE_SCOPES: tuple[str, ...] = ("https://www.googleapis.com/auth/drive",)
 
 
 class StorageConflictError(RuntimeError):
@@ -284,9 +282,6 @@ class GoogleDriveStore(StateStore):
                 media_body=media,
                 fields="id, version, md5Checksum",
             )
-            # Send HTTP If-Match header when an ETag/version was supplied.
-            if expected_etag is not None and hasattr(req, "headers"):
-                req.headers["If-Match"] = expected_etag
             updated = req.execute()
         else:
             body = {"name": filename, "parents": [self.folder_id]}
