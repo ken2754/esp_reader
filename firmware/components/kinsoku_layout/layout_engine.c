@@ -1,5 +1,6 @@
 #include "layout_engine.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 void layout_cache_init(layout_cache_t *cache)
@@ -64,13 +65,13 @@ static void append_block(layout_cache_t *cache,
                          uint16_t line_height_px,
                          uint16_t para_gap_px,
                          uint16_t *cur_y,
-                         bool *page_started)
+                         bool *page_started,
+                         kinsoku_line_t *tmp)
 {
-    if (!text || text[0] == '\0') {
+    if (!text || text[0] == '\0' || !tmp) {
         return;
     }
     size_t text_len = strlen(text);
-    kinsoku_line_t tmp[LAYOUT_MAX_LINES];
     size_t n = kinsoku_break_paragraph(text, text_len, kcfg, tmp, LAYOUT_MAX_LINES);
     if (n > LAYOUT_MAX_LINES) {
         n = LAYOUT_MAX_LINES;
@@ -173,19 +174,26 @@ bool layout_paginate_article(layout_cache_t *cache,
         kcfg.measure_ctx = &font_px;
     }
 
+    kinsoku_line_t *tmp_lines = (kinsoku_line_t *)calloc(LAYOUT_MAX_LINES, sizeof(*tmp_lines));
+    if (!tmp_lines) {
+        return false;
+    }
+
     uint16_t cur_y = 0;
     bool page_started = false;
 
     append_block(cache, LAYOUT_BLOCK_TITLE, 0, article->title,
-                 &kcfg, line_height_px, para_gap_px, &cur_y, &page_started);
+                 &kcfg, line_height_px, para_gap_px, &cur_y, &page_started, tmp_lines);
     append_block(cache, LAYOUT_BLOCK_LEAD, 0, article->lead,
-                 &kcfg, line_height_px, para_gap_px, &cur_y, &page_started);
+                 &kcfg, line_height_px, para_gap_px, &cur_y, &page_started, tmp_lines);
 
     for (size_t p = 0; p < article->paragraph_count; p++) {
         append_block(cache, LAYOUT_BLOCK_PARAGRAPH, (uint16_t)p,
                      article->paragraphs ? article->paragraphs[p] : NULL,
-                     &kcfg, line_height_px, para_gap_px, &cur_y, &page_started);
+                     &kcfg, line_height_px, para_gap_px, &cur_y, &page_started, tmp_lines);
     }
+
+    free(tmp_lines);
 
     /* Guarantee at least 1 empty page for empty articles */
     if (cache->page_count == 0) {

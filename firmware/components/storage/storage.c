@@ -543,8 +543,10 @@ bool storage_parse_digest_json(const char *json,
 {
     if (!json || !out) return false;
 
-    digest_doc_t tmp;
-    digest_doc_init(&tmp);
+    digest_doc_t *tmp = (digest_doc_t *)calloc(1, sizeof(*tmp));
+    if (!tmp) return false;
+    digest_doc_init(tmp);
+    digest_article_t *item = NULL;
 
     json_cursor_t c = { .src = json, .len = len, .pos = 0 };
     bool has_schema = false;
@@ -562,43 +564,47 @@ bool storage_parse_digest_json(const char *json,
         if (strcmp(key, "schema_version") == 0) {
             int64_t v = 0;
             if (!jparse_int64(&c, &v)) goto fail;
-            tmp.schema_version = (int)v;
+            tmp->schema_version = (int)v;
             has_schema = true;
         } else if (strcmp(key, "edition") == 0) {
-            if (!jparse_string_buf(&c, tmp.edition, sizeof(tmp.edition))) goto fail;
+            if (!jparse_string_buf(&c, tmp->edition, sizeof(tmp->edition))) goto fail;
         } else if (strcmp(key, "generated_at") == 0) {
-            if (!jparse_string_buf(&c, tmp.generated_at, sizeof(tmp.generated_at))) goto fail;
+            if (!jparse_string_buf(&c, tmp->generated_at, sizeof(tmp->generated_at))) goto fail;
         } else if (strcmp(key, "revision") == 0) {
             int64_t v = 0;
             if (!jparse_int64(&c, &v) || v < 1) goto fail;
-            tmp.revision = (uint32_t)v;
+            tmp->revision = (uint32_t)v;
             has_revision = true;
         } else if (strcmp(key, "articles") == 0) {
             if (!jconsume(&c, '[')) goto fail;
             has_articles = true;
             if (!jconsume(&c, ']')) {
                 size_t cap = 4;
-                tmp.articles = (digest_article_t *)calloc(cap, sizeof(digest_article_t));
-                if (!tmp.articles) goto fail;
+                tmp->articles = (digest_article_t *)calloc(cap, sizeof(digest_article_t));
+                if (!tmp->articles) goto fail;
+                item = (digest_article_t *)calloc(1, sizeof(*item));
+                if (!item) goto fail;
                 for (;;) {
-                    digest_article_t item;
-                    if (!jparse_article(&c, &item)) goto fail;
-                    if (tmp.article_count < NEWS_MAX_ARTICLES) {
-                        if (tmp.article_count == cap) {
+                    memset(item, 0, sizeof(*item));
+                    if (!jparse_article(&c, item)) goto fail;
+                    if (tmp->article_count < NEWS_MAX_ARTICLES) {
+                        if (tmp->article_count == cap) {
                             size_t ncap = cap * 2u;
                             digest_article_t *narr = (digest_article_t *)realloc(
-                                tmp.articles, ncap * sizeof(digest_article_t));
-                            if (!narr) { digest_article_free(&item); goto fail; }
-                            tmp.articles = narr;
+                                tmp->articles, ncap * sizeof(digest_article_t));
+                            if (!narr) { digest_article_free(item); goto fail; }
+                            tmp->articles = narr;
                             cap = ncap;
                         }
-                        tmp.articles[tmp.article_count++] = item;
+                        tmp->articles[tmp->article_count++] = *item;
                     } else {
-                        digest_article_free(&item);
+                        digest_article_free(item);
                     }
                     if (jconsume(&c, ']')) break;
                     if (!jconsume(&c, ',')) goto fail;
                 }
+                free(item);
+                item = NULL;
             }
         } else {
             if (!jskip_value(&c)) goto fail;
@@ -608,14 +614,15 @@ bool storage_parse_digest_json(const char *json,
         if (!jconsume(&c, ',')) goto fail;
     }
 
-    if (!has_schema || tmp.schema_version != NEWS_SCHEMA_VERSION ||
+    if (!has_schema || tmp->schema_version != NEWS_SCHEMA_VERSION ||
         !has_revision || !has_articles ||
-        tmp.edition[0] == '\0' || tmp.generated_at[0] == '\0') {
+        tmp->edition[0] == '\0' || tmp->generated_at[0] == '\0') {
         goto fail;
     }
 
     digest_doc_free(out);
-    *out = tmp;
+    *out = *tmp;
+    free(tmp);
 
     /* Invalidate layout cache whenever a new digest is loaded */
     if (cache_to_invalidate) {
@@ -624,7 +631,9 @@ bool storage_parse_digest_json(const char *json,
     return true;
 
 fail:
-    digest_doc_free(&tmp);
+    free(item);
+    digest_doc_free(tmp);
+    free(tmp);
     return false;
 }
 
@@ -666,8 +675,9 @@ bool storage_parse_device_state_json(const char *json,
 {
     if (!json || !out) return false;
 
-    device_state_t tmp;
-    device_state_init_default(&tmp);
+    device_state_t *tmp = (device_state_t *)calloc(1, sizeof(*tmp));
+    if (!tmp) return false;
+    device_state_init_default(tmp);
 
     json_cursor_t c = { .src = json, .len = len, .pos = 0 };
     bool has_schema = false;
@@ -680,78 +690,83 @@ bool storage_parse_device_state_json(const char *json,
     bool has_orient = false;
     bool has_font = false;
 
-    if (!jconsume(&c, '{')) return false;
-    if (jconsume(&c, '}')) return false;
+    if (!jconsume(&c, '{')) goto fail;
+    if (jconsume(&c, '}')) goto fail;
 
     for (;;) {
         char key[64];
-        if (!jparse_string_buf(&c, key, sizeof(key))) return false;
-        if (!jconsume(&c, ':')) return false;
+        if (!jparse_string_buf(&c, key, sizeof(key))) goto fail;
+        if (!jconsume(&c, ':')) goto fail;
 
         if (strcmp(key, "schema_version") == 0) {
             int64_t v = 0;
-            if (!jparse_int64(&c, &v)) return false;
-            tmp.schema_version = (int)v;
+            if (!jparse_int64(&c, &v)) goto fail;
+            tmp->schema_version = (int)v;
             has_schema = true;
         } else if (strcmp(key, "edition") == 0) {
-            if (!jparse_string_buf(&c, tmp.edition, sizeof(tmp.edition))) return false;
-            has_edition = (tmp.edition[0] != '\0');
+            if (!jparse_string_buf(&c, tmp->edition, sizeof(tmp->edition))) goto fail;
+            has_edition = (tmp->edition[0] != '\0');
         } else if (strcmp(key, "device_revision") == 0) {
             int64_t v = 0;
-            if (!jparse_int64(&c, &v) || v < 0) return false;
-            tmp.device_revision = (uint32_t)v;
+            if (!jparse_int64(&c, &v) || v < 0) goto fail;
+            tmp->device_revision = (uint32_t)v;
             has_dev_rev = true;
         } else if (strcmp(key, "base_revision") == 0) {
             int64_t v = 0;
-            if (!jparse_int64(&c, &v) || v < 0) return false;
-            tmp.base_revision = (uint32_t)v;
+            if (!jparse_int64(&c, &v) || v < 0) goto fail;
+            tmp->base_revision = (uint32_t)v;
             has_base_rev = true;
         } else if (strcmp(key, "updated_at") == 0) {
-            if (!jparse_string_buf(&c, tmp.updated_at, sizeof(tmp.updated_at))) return false;
-            has_updated = (tmp.updated_at[0] != '\0');
+            if (!jparse_string_buf(&c, tmp->updated_at, sizeof(tmp->updated_at))) goto fail;
+            has_updated = (tmp->updated_at[0] != '\0');
         } else if (strcmp(key, "starred_ids") == 0) {
-            if (!jparse_fixed_id_array(&c, tmp.starred_ids, &tmp.starred_count, STATE_MAX_STARRED_IDS)) {
-                return false;
+            if (!jparse_fixed_id_array(&c, tmp->starred_ids, &tmp->starred_count, STATE_MAX_STARRED_IDS)) {
+                goto fail;
             }
             has_starred = true;
         } else if (strcmp(key, "read_ids") == 0) {
-            if (!jparse_fixed_id_array(&c, tmp.read_ids, &tmp.read_count, STATE_MAX_READ_IDS)) {
-                return false;
+            if (!jparse_fixed_id_array(&c, tmp->read_ids, &tmp->read_count, STATE_MAX_READ_IDS)) {
+                goto fail;
             }
             has_read = true;
         } else if (strcmp(key, "pref_orient") == 0) {
             char orient[32];
-            if (!jparse_string_buf(&c, orient, sizeof(orient))) return false;
+            if (!jparse_string_buf(&c, orient, sizeof(orient))) goto fail;
             if (strcmp(orient, "portrait") == 0) {
-                tmp.pref_orient = LAYOUT_ORIENT_PORTRAIT;
+                tmp->pref_orient = LAYOUT_ORIENT_PORTRAIT;
             } else if (strcmp(orient, "landscape") == 0) {
-                tmp.pref_orient = LAYOUT_ORIENT_LANDSCAPE;
+                tmp->pref_orient = LAYOUT_ORIENT_LANDSCAPE;
             } else {
-                return false;
+                goto fail;
             }
             has_orient = true;
         } else if (strcmp(key, "pref_font_scale") == 0) {
             int64_t v = 0;
-            if (!jparse_int64(&c, &v) || (v != 1 && v != 2)) return false;
-            tmp.pref_font_scale = (int)v;
+            if (!jparse_int64(&c, &v) || (v != 1 && v != 2)) goto fail;
+            tmp->pref_font_scale = (int)v;
             has_font = true;
         } else {
-            if (!jskip_value(&c)) return false;
+            if (!jskip_value(&c)) goto fail;
         }
 
         if (jconsume(&c, '}')) break;
-        if (!jconsume(&c, ',')) return false;
+        if (!jconsume(&c, ',')) goto fail;
     }
 
-    if (!has_schema || tmp.schema_version != NEWS_SCHEMA_VERSION ||
+    if (!has_schema || tmp->schema_version != NEWS_SCHEMA_VERSION ||
         !has_edition || !has_dev_rev || !has_base_rev || !has_updated ||
         !has_starred || !has_read || !has_orient || !has_font) {
-        return false;
+        goto fail;
     }
 
-    tmp.dirty = false;
-    *out = tmp;
+    tmp->dirty = false;
+    *out = *tmp;
+    free(tmp);
     return true;
+
+fail:
+    free(tmp);
+    return false;
 }
 
 typedef struct {
