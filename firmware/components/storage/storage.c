@@ -8,6 +8,7 @@
 #ifdef ESP_PLATFORM
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
@@ -17,6 +18,55 @@ static sdmmc_card_t *s_sd_card = NULL;
 static bool s_sd_spi_initialized = false;
 static char s_mount_point[64] = STORAGE_DEFAULT_MOUNT_POINT;
 #endif
+
+/* -------------------------------------------------------------------------
+ * PSRAM-preferred heap helpers (keeps internal DRAM free for Wi-Fi/TLS)
+ * ------------------------------------------------------------------------- */
+
+static void *storage_alloc(size_t n)
+{
+#ifdef ESP_PLATFORM
+    size_t sz = (n == 0) ? 1u : n;
+    void *p = heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+    return heap_caps_malloc(sz, MALLOC_CAP_8BIT);
+#else
+    return malloc(n);
+#endif
+}
+
+static void *storage_calloc(size_t count, size_t size)
+{
+#ifdef ESP_PLATFORM
+    void *p = heap_caps_calloc(count, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+    return heap_caps_calloc(count, size, MALLOC_CAP_8BIT);
+#else
+    return calloc(count, size);
+#endif
+}
+
+static void *storage_realloc(void *ptr, size_t n)
+{
+#ifdef ESP_PLATFORM
+    if (!ptr) return storage_alloc(n);
+    size_t sz = (n == 0) ? 1u : n;
+    void *p = heap_caps_realloc(ptr, sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+    return heap_caps_realloc(ptr, sz, MALLOC_CAP_8BIT);
+#else
+    return realloc(ptr, n);
+#endif
+}
+
+static void storage_free(void *ptr)
+{
+#ifdef ESP_PLATFORM
+    heap_caps_free(ptr);
+#else
+    free(ptr);
+#endif
+}
 
 /* -------------------------------------------------------------------------
  * Model helpers
@@ -31,21 +81,21 @@ void digest_doc_init(digest_doc_t *doc)
 static void digest_article_free(digest_article_t *a)
 {
     if (!a) return;
-    free(a->source);
-    free(a->title);
-    free(a->lead);
-    free(a->url);
+    storage_free(a->source);
+    storage_free(a->title);
+    storage_free(a->lead);
+    storage_free(a->url);
     if (a->paragraphs) {
         for (size_t i = 0; i < a->paragraph_count; i++) {
-            free(a->paragraphs[i]);
+            storage_free(a->paragraphs[i]);
         }
-        free(a->paragraphs);
+        storage_free(a->paragraphs);
     }
     if (a->tags) {
         for (size_t i = 0; i < a->tag_count; i++) {
-            free(a->tags[i]);
+            storage_free(a->tags[i]);
         }
-        free(a->tags);
+        storage_free(a->tags);
     }
     memset(a, 0, sizeof(*a));
 }
@@ -57,7 +107,7 @@ void digest_doc_free(digest_doc_t *doc)
         for (size_t i = 0; i < doc->article_count; i++) {
             digest_article_free(&doc->articles[i]);
         }
-        free(doc->articles);
+        storage_free(doc->articles);
     }
     memset(doc, 0, sizeof(*doc));
 }
@@ -203,7 +253,7 @@ static bool buf_push(char **buf, size_t *cap, size_t *len, char ch)
 {
     if (*len + 1 >= *cap) {
         size_t ncap = (*cap == 0) ? 64u : (*cap * 2u);
-        char *nbuf = (char *)realloc(*buf, ncap);
+        char *nbuf = (char *)storage_realloc(*buf, ncap);
         if (!nbuf) return false;
         *buf = nbuf;
         *cap = ncap;
@@ -237,7 +287,7 @@ static char *jparse_string_alloc(json_cursor_t *c)
 {
     if (!jconsume(c, '"')) return NULL;
 
-    char *out = (char *)malloc(32);
+    char *out = (char *)storage_alloc(32);
     if (!out) return NULL;
     size_t cap = 32;
     size_t len = 0;
@@ -249,54 +299,54 @@ static char *jparse_string_alloc(json_cursor_t *c)
             return out;
         }
         if ((unsigned char)ch < 0x20u) {
-            free(out);
+            storage_free(out);
             return NULL;
         }
         if (ch == '\\') {
             if (c->pos >= c->len) {
-                free(out);
+                storage_free(out);
                 return NULL;
             }
             char esc = c->src[c->pos++];
             switch (esc) {
-            case '"':  if (!buf_push(&out, &cap, &len, '"'))  { free(out); return NULL; } break;
-            case '\\': if (!buf_push(&out, &cap, &len, '\\')) { free(out); return NULL; } break;
-            case '/':  if (!buf_push(&out, &cap, &len, '/'))  { free(out); return NULL; } break;
-            case 'b':  if (!buf_push(&out, &cap, &len, '\b')) { free(out); return NULL; } break;
-            case 'f':  if (!buf_push(&out, &cap, &len, '\f')) { free(out); return NULL; } break;
-            case 'n':  if (!buf_push(&out, &cap, &len, '\n')) { free(out); return NULL; } break;
-            case 'r':  if (!buf_push(&out, &cap, &len, '\r')) { free(out); return NULL; } break;
-            case 't':  if (!buf_push(&out, &cap, &len, '\t')) { free(out); return NULL; } break;
+            case '"':  if (!buf_push(&out, &cap, &len, '"'))  { storage_free(out); return NULL; } break;
+            case '\\': if (!buf_push(&out, &cap, &len, '\\')) { storage_free(out); return NULL; } break;
+            case '/':  if (!buf_push(&out, &cap, &len, '/'))  { storage_free(out); return NULL; } break;
+            case 'b':  if (!buf_push(&out, &cap, &len, '\b')) { storage_free(out); return NULL; } break;
+            case 'f':  if (!buf_push(&out, &cap, &len, '\f')) { storage_free(out); return NULL; } break;
+            case 'n':  if (!buf_push(&out, &cap, &len, '\n')) { storage_free(out); return NULL; } break;
+            case 'r':  if (!buf_push(&out, &cap, &len, '\r')) { storage_free(out); return NULL; } break;
+            case 't':  if (!buf_push(&out, &cap, &len, '\t')) { storage_free(out); return NULL; } break;
             case 'u': {
                 uint32_t cp = 0;
-                if (!parse_hex4(c, &cp)) { free(out); return NULL; }
+                if (!parse_hex4(c, &cp)) { storage_free(out); return NULL; }
                 /* Handle UTF-16 surrogate pair */
                 if (cp >= 0xD800u && cp <= 0xDBFFu &&
                     c->pos + 2 <= c->len && c->src[c->pos] == '\\' && c->src[c->pos + 1] == 'u') {
                     c->pos += 2;
                     uint32_t low = 0;
                     if (!parse_hex4(c, &low) || low < 0xDC00u || low > 0xDFFFu) {
-                        free(out);
+                        storage_free(out);
                         return NULL;
                     }
                     cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
                 }
-                if (!buf_push_utf8(&out, &cap, &len, cp)) { free(out); return NULL; }
+                if (!buf_push_utf8(&out, &cap, &len, cp)) { storage_free(out); return NULL; }
                 break;
             }
             default:
-                free(out);
+                storage_free(out);
                 return NULL;
             }
         } else {
             if (!buf_push(&out, &cap, &len, ch)) {
-                free(out);
+                storage_free(out);
                 return NULL;
             }
         }
     }
 
-    free(out);
+    storage_free(out);
     return NULL;
 }
 
@@ -308,7 +358,7 @@ static bool jparse_string_buf(json_cursor_t *c, char *dst, size_t dst_cap)
         strncpy(dst, s, dst_cap - 1);
         dst[dst_cap - 1] = '\0';
     }
-    free(s);
+    storage_free(s);
     return true;
 }
 
@@ -360,7 +410,7 @@ static bool jskip_object(json_cursor_t *c)
     for (;;) {
         char *k = jparse_string_alloc(c);
         if (!k) return false;
-        free(k);
+        storage_free(k);
         if (!jconsume(c, ':')) return false;
         if (!jskip_value(c)) return false;
         if (jconsume(c, '}')) return true;
@@ -376,7 +426,7 @@ static bool jskip_value(json_cursor_t *c)
     if (ch == '"') {
         char *s = jparse_string_alloc(c);
         if (!s) return false;
-        free(s);
+        storage_free(s);
         return true;
     }
     if (ch == '{') return jskip_object(c);
@@ -419,7 +469,7 @@ static bool jparse_string_array_alloc(json_cursor_t *c, char ***out_arr, size_t 
     if (jconsume(c, ']')) return true;
 
     size_t cap = 4;
-    char **arr = (char **)calloc(cap, sizeof(char *));
+    char **arr = (char **)storage_calloc(cap, sizeof(char *));
     if (!arr) return false;
     size_t count = 0;
 
@@ -429,14 +479,14 @@ static bool jparse_string_array_alloc(json_cursor_t *c, char ***out_arr, size_t 
         if (count < max_items) {
             if (count == cap) {
                 size_t ncap = cap * 2u;
-                char **narr = (char **)realloc(arr, ncap * sizeof(char *));
-                if (!narr) { free(s); goto fail; }
+                char **narr = (char **)storage_realloc(arr, ncap * sizeof(char *));
+                if (!narr) { storage_free(s); goto fail; }
                 arr = narr;
                 cap = ncap;
             }
             arr[count++] = s;
         } else {
-            free(s);
+            storage_free(s);
         }
         if (jconsume(c, ']')) break;
         if (!jconsume(c, ',')) goto fail;
@@ -447,8 +497,8 @@ static bool jparse_string_array_alloc(json_cursor_t *c, char ***out_arr, size_t 
     return true;
 
 fail:
-    for (size_t i = 0; i < count; i++) free(arr[i]);
-    free(arr);
+    for (size_t i = 0; i < count; i++) storage_free(arr[i]);
+    storage_free(arr);
     return false;
 }
 
@@ -472,25 +522,25 @@ static bool jparse_article(json_cursor_t *c, digest_article_t *a)
         } else if (strcmp(key, "edition") == 0) {
             if (!jparse_string_buf(c, a->edition, sizeof(a->edition))) goto fail;
         } else if (strcmp(key, "source") == 0) {
-            free(a->source);
+            storage_free(a->source);
             a->source = jparse_string_alloc(c);
             if (!a->source) goto fail;
         } else if (strcmp(key, "title") == 0) {
-            free(a->title);
+            storage_free(a->title);
             a->title = jparse_string_alloc(c);
             if (!a->title) goto fail;
         } else if (strcmp(key, "lead") == 0) {
-            free(a->lead);
+            storage_free(a->lead);
             a->lead = jparse_string_alloc(c);
             if (!a->lead) goto fail;
         } else if (strcmp(key, "url") == 0) {
-            free(a->url);
+            storage_free(a->url);
             a->url = jparse_string_alloc(c);
             if (!a->url) goto fail;
         } else if (strcmp(key, "paragraphs") == 0) {
             if (a->paragraphs) {
-                for (size_t i = 0; i < a->paragraph_count; i++) free(a->paragraphs[i]);
-                free(a->paragraphs);
+                for (size_t i = 0; i < a->paragraph_count; i++) storage_free(a->paragraphs[i]);
+                storage_free(a->paragraphs);
                 a->paragraphs = NULL;
                 a->paragraph_count = 0;
             }
@@ -499,8 +549,8 @@ static bool jparse_article(json_cursor_t *c, digest_article_t *a)
             }
         } else if (strcmp(key, "tags") == 0) {
             if (a->tags) {
-                for (size_t i = 0; i < a->tag_count; i++) free(a->tags[i]);
-                free(a->tags);
+                for (size_t i = 0; i < a->tag_count; i++) storage_free(a->tags[i]);
+                storage_free(a->tags);
                 a->tags = NULL;
                 a->tag_count = 0;
             }
@@ -543,7 +593,7 @@ bool storage_parse_digest_json(const char *json,
 {
     if (!json || !out) return false;
 
-    digest_doc_t *tmp = (digest_doc_t *)calloc(1, sizeof(*tmp));
+    digest_doc_t *tmp = (digest_doc_t *)storage_calloc(1, sizeof(*tmp));
     if (!tmp) return false;
     digest_doc_init(tmp);
     digest_article_t *item = NULL;
@@ -580,9 +630,9 @@ bool storage_parse_digest_json(const char *json,
             has_articles = true;
             if (!jconsume(&c, ']')) {
                 size_t cap = 4;
-                tmp->articles = (digest_article_t *)calloc(cap, sizeof(digest_article_t));
+                tmp->articles = (digest_article_t *)storage_calloc(cap, sizeof(digest_article_t));
                 if (!tmp->articles) goto fail;
-                item = (digest_article_t *)calloc(1, sizeof(*item));
+                item = (digest_article_t *)storage_calloc(1, sizeof(*item));
                 if (!item) goto fail;
                 for (;;) {
                     memset(item, 0, sizeof(*item));
@@ -590,7 +640,7 @@ bool storage_parse_digest_json(const char *json,
                     if (tmp->article_count < NEWS_MAX_ARTICLES) {
                         if (tmp->article_count == cap) {
                             size_t ncap = cap * 2u;
-                            digest_article_t *narr = (digest_article_t *)realloc(
+                            digest_article_t *narr = (digest_article_t *)storage_realloc(
                                 tmp->articles, ncap * sizeof(digest_article_t));
                             if (!narr) { digest_article_free(item); goto fail; }
                             tmp->articles = narr;
@@ -603,7 +653,7 @@ bool storage_parse_digest_json(const char *json,
                     if (jconsume(&c, ']')) break;
                     if (!jconsume(&c, ',')) goto fail;
                 }
-                free(item);
+                storage_free(item);
                 item = NULL;
             }
         } else {
@@ -622,7 +672,7 @@ bool storage_parse_digest_json(const char *json,
 
     digest_doc_free(out);
     *out = *tmp;
-    free(tmp);
+    storage_free(tmp);
 
     /* Invalidate layout cache whenever a new digest is loaded */
     if (cache_to_invalidate) {
@@ -631,9 +681,9 @@ bool storage_parse_digest_json(const char *json,
     return true;
 
 fail:
-    free(item);
+    storage_free(item);
     digest_doc_free(tmp);
-    free(tmp);
+    storage_free(tmp);
     return false;
 }
 
@@ -675,7 +725,7 @@ bool storage_parse_device_state_json(const char *json,
 {
     if (!json || !out) return false;
 
-    device_state_t *tmp = (device_state_t *)calloc(1, sizeof(*tmp));
+    device_state_t *tmp = (device_state_t *)storage_calloc(1, sizeof(*tmp));
     if (!tmp) return false;
     device_state_init_default(tmp);
 
@@ -761,11 +811,11 @@ bool storage_parse_device_state_json(const char *json,
 
     tmp->dirty = false;
     *out = *tmp;
-    free(tmp);
+    storage_free(tmp);
     return true;
 
 fail:
-    free(tmp);
+    storage_free(tmp);
     return false;
 }
 
@@ -972,7 +1022,7 @@ static char *read_entire_file(const char *path, size_t *out_len)
         fclose(fp);
         return NULL;
     }
-    char *buf = (char *)malloc((size_t)sz + 1u);
+    char *buf = (char *)storage_alloc((size_t)sz + 1u);
     if (!buf) {
         fclose(fp);
         return NULL;
@@ -992,7 +1042,7 @@ bool storage_load_digest_file(const char *path,
     char *buf = read_entire_file(path, &len);
     if (!buf) return false;
     bool ok = storage_parse_digest_json(buf, len, out, cache_to_invalidate);
-    free(buf);
+    storage_free(buf);
     return ok;
 }
 
@@ -1002,7 +1052,7 @@ bool storage_load_state_file(const char *path, device_state_t *out)
     char *buf = read_entire_file(path, &len);
     if (!buf) return false;
     bool ok = storage_parse_device_state_json(buf, len, out);
-    free(buf);
+    storage_free(buf);
     return ok;
 }
 
@@ -1011,12 +1061,12 @@ bool storage_save_state_file(const char *path, const device_state_t *st)
     if (!path || !st) return false;
 
     const size_t cap = 65536u;
-    char *buf = (char *)malloc(cap);
+    char *buf = (char *)storage_alloc(cap);
     if (!buf) return false;
 
     size_t written = storage_serialize_device_state_json(st, buf, cap);
     if (written == 0) {
-        free(buf);
+        storage_free(buf);
         return false;
     }
 
@@ -1025,12 +1075,12 @@ bool storage_save_state_file(const char *path, const device_state_t *st)
 
     FILE *fp = fopen(tmp_path, "wb");
     if (!fp) {
-        free(buf);
+        storage_free(buf);
         return false;
     }
     bool ok = (fwrite(buf, 1, written, fp) == written);
     if (fclose(fp) != 0) ok = false;
-    free(buf);
+    storage_free(buf);
 
     if (!ok) {
         remove(tmp_path);

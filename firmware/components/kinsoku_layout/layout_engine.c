@@ -3,6 +3,32 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
+
+static void *layout_calloc(size_t count, size_t size)
+{
+#ifdef ESP_PLATFORM
+    void *p = heap_caps_calloc(count, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) {
+        return p;
+    }
+    return heap_caps_calloc(count, size, MALLOC_CAP_8BIT);
+#else
+    return calloc(count, size);
+#endif
+}
+
+static void layout_free(void *ptr)
+{
+#ifdef ESP_PLATFORM
+    heap_caps_free(ptr);
+#else
+    free(ptr);
+#endif
+}
+
 void layout_cache_init(layout_cache_t *cache)
 {
     if (!cache) {
@@ -174,7 +200,7 @@ bool layout_paginate_article(layout_cache_t *cache,
         kcfg.measure_ctx = &font_px;
     }
 
-    kinsoku_line_t *tmp_lines = (kinsoku_line_t *)calloc(LAYOUT_MAX_LINES, sizeof(*tmp_lines));
+    kinsoku_line_t *tmp_lines = (kinsoku_line_t *)layout_calloc(LAYOUT_MAX_LINES, sizeof(*tmp_lines));
     if (!tmp_lines) {
         return false;
     }
@@ -193,7 +219,7 @@ bool layout_paginate_article(layout_cache_t *cache,
                      &kcfg, line_height_px, para_gap_px, &cur_y, &page_started, tmp_lines);
     }
 
-    free(tmp_lines);
+    layout_free(tmp_lines);
 
     /* Guarantee at least 1 empty page for empty articles */
     if (cache->page_count == 0) {

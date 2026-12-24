@@ -40,6 +40,29 @@ typedef struct {
 } wifi_connect_ctx_t;
 #endif
 
+static void *wifi_sync_alloc(size_t n)
+{
+#ifdef ESP_PLATFORM
+    size_t sz = (n == 0) ? 1u : n;
+    void *p = heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) {
+        return p;
+    }
+    return heap_caps_malloc(sz, MALLOC_CAP_8BIT);
+#else
+    return malloc(n);
+#endif
+}
+
+static void wifi_sync_free(void *ptr)
+{
+#ifdef ESP_PLATFORM
+    heap_caps_free(ptr);
+#else
+    free(ptr);
+#endif
+}
+
 /* =========================================================================
  * Pure-C testable helpers (compiled on both ESP32-S3 and Linux host)
  * ========================================================================= */
@@ -444,13 +467,13 @@ static bool api_upload_device_state(const wifi_sync_config_t *cfg,
     }
 
     const size_t cap = 65536u;
-    char *payload = (char *)malloc(cap);
+    char *payload = (char *)wifi_sync_alloc(cap);
     if (!payload) {
         return false;
     }
     size_t len = storage_serialize_device_state_json(state, payload, cap);
     if (len == 0) {
-        free(payload);
+        wifi_sync_free(payload);
         return false;
     }
 
@@ -459,7 +482,7 @@ static bool api_upload_device_state(const wifi_sync_config_t *cfg,
     char url[320];
     if (wifi_sync_build_state_url(cfg->api_base_url, url, sizeof(url))) {
         size_t auth_cap = strlen(cfg->api_token) + 16u;
-        char *auth_hdr = (char *)malloc(auth_cap);
+        char *auth_hdr = (char *)wifi_sync_alloc(auth_cap);
         if (auth_hdr) {
             snprintf(auth_hdr, auth_cap, "Bearer %s", cfg->api_token);
 
@@ -508,12 +531,12 @@ static bool api_upload_device_state(const wifi_sync_config_t *cfg,
                 }
                 esp_http_client_cleanup(client);
             }
-            free(auth_hdr);
+            wifi_sync_free(auth_hdr);
         }
     }
 #endif
 
-    free(payload);
+    wifi_sync_free(payload);
     return ok;
 }
 
@@ -548,11 +571,11 @@ static bool api_download_digest(const wifi_sync_config_t *cfg,
     }
 
     size_t auth_cap = strlen(cfg->api_token) + 16u;
-    char *auth_hdr = (char *)malloc(auth_cap);
-    char *chunk = (char *)malloc(2048u);
+    char *auth_hdr = (char *)wifi_sync_alloc(auth_cap);
+    char *chunk = (char *)wifi_sync_alloc(2048u);
     if (!auth_hdr || !chunk) {
-        free(auth_hdr);
-        free(chunk);
+        wifi_sync_free(auth_hdr);
+        wifi_sync_free(chunk);
         return false;
     }
     snprintf(auth_hdr, auth_cap, "Bearer %s", cfg->api_token);
@@ -635,8 +658,8 @@ static bool api_download_digest(const wifi_sync_config_t *cfg,
         esp_http_client_cleanup(client);
     }
 
-    free(auth_hdr);
-    free(chunk);
+    wifi_sync_free(auth_hdr);
+    wifi_sync_free(chunk);
 
     if (!downloaded) {
         return false;

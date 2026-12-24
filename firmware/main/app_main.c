@@ -150,6 +150,12 @@ void app_main(void)
                              &s_digest, &s_layout_cache);
 
 #ifdef ESP_PLATFORM
+    ESP_LOGI(TAG,
+             "After loading digest (%u articles): internal=%u B (largest=%u B), total=%u B",
+             (unsigned)s_digest.article_count,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
     esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
     if (wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
         /* (a) Scheduled nightly 04:30 JST wake-up: sync, render fresh Categories, immediately sleep */
