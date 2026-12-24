@@ -265,8 +265,11 @@ static void test_ui_reader_line_spacing_with_epdf_metrics(void)
     ASSERT_EQ(ui.metrics.font_px[LAYOUT_FONT_SMALL], 24);
     ASSERT_EQ(ui.metrics.font_px[LAYOUT_FONT_LARGE], 35);
 
-    /* Open reader in SMALL font: line_height_px = 24 + 6 = 30 (>= 24) */
+    /* Enter category List (cursor lands on row 1 = first article), then open Reader */
     ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_EQ(ui.screen, UI_SCREEN_LIST);
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_EQ(ui.screen, UI_SCREEN_READER);
     ASSERT_TRUE(cache.valid && cache.line_count > 0);
     ASSERT_EQ(cache.lines[0].height_px, 30);
 

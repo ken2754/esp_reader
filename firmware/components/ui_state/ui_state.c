@@ -72,8 +72,175 @@ static void sync_font_metrics(const font_renderer_t *font, layout_metrics_t *met
     }
 }
 
+static const struct {
+    const char *key;
+    const char *badge;
+    const char *label;
+} k_known_categories[] = {
+    { "physics",   "[物理]", "[物理] 理論・量子・素粒子" },
+    { "maker",     "[工作]", "[工作] ZMK・ESP32" },
+    { "yokohama",  "[横浜]", "[横浜] 観光・イベント" },
+    { "ai_google", "[AI]",   "[AI] Gemini・Antigravity" },
+    { "watch",     "[追跡]", "[追跡] スター連動" },
+};
+
+#define KNOWN_CATEGORY_COUNT (sizeof(k_known_categories) / sizeof(k_known_categories[0]))
+
+static const char k_other_key[]   = "other";
+static const char k_other_label[] = "[他] その他";
+
+static const char *canonical_category_key(const char *raw_category)
+{
+    if (raw_category && raw_category[0] != '\0') {
+        for (size_t i = 0; i < KNOWN_CATEGORY_COUNT; i++) {
+            if (strcmp(raw_category, k_known_categories[i].key) == 0) {
+                return k_known_categories[i].key;
+            }
+        }
+    }
+    return k_other_key;
+}
+
+static bool article_matches_category(const digest_article_t *art, const char *cat_key)
+{
+    if (!art || !cat_key) {
+        return false;
+    }
+    return strcmp(canonical_category_key(art->category), cat_key) == 0;
+}
+
+static void rebuild_categories(ui_ctx_t *ui)
+{
+    if (!ui) {
+        return;
+    }
+    ui->category_count = 0;
+    if (!ui->digest || ui->digest->article_count == 0) {
+        return;
+    }
+
+    for (size_t i = 0; i < KNOWN_CATEGORY_COUNT && ui->category_count < UI_MAX_CATEGORIES; i++) {
+        size_t cnt = 0;
+        for (size_t a = 0; a < ui->digest->article_count; a++) {
+            if (article_matches_category(&ui->digest->articles[a], k_known_categories[i].key)) {
+                cnt++;
+            }
+        }
+        if (cnt > 0) {
+            ui->categories[ui->category_count].key = k_known_categories[i].key;
+            ui->categories[ui->category_count].label = k_known_categories[i].label;
+            ui->categories[ui->category_count].article_count = cnt;
+            ui->category_count++;
+        }
+    }
+
+    /* Fallback bucket for articles with unknown or empty category */
+    size_t other_cnt = 0;
+    for (size_t a = 0; a < ui->digest->article_count; a++) {
+        if (article_matches_category(&ui->digest->articles[a], k_other_key)) {
+            other_cnt++;
+        }
+    }
+    if (other_cnt > 0 && ui->category_count < UI_MAX_CATEGORIES) {
+        ui->categories[ui->category_count].key = k_other_key;
+        ui->categories[ui->category_count].label = k_other_label;
+        ui->categories[ui->category_count].article_count = other_cnt;
+        ui->category_count++;
+    }
+}
+
+static bool resolve_category_article_index(const ui_ctx_t *ui,
+                                           size_t cat_idx,
+                                           size_t row_1based,
+                                           size_t *out_article_idx)
+{
+    if (!ui || !ui->digest || cat_idx >= ui->category_count || row_1based == 0) {
+        return false;
+    }
+    const char *key = ui->categories[cat_idx].key;
+    size_t seen = 0;
+    for (size_t a = 0; a < ui->digest->article_count; a++) {
+        if (article_matches_category(&ui->digest->articles[a], key)) {
+            seen++;
+            if (seen == row_1based) {
+                if (out_article_idx) {
+                    *out_article_idx = a;
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void sync_selected_index(ui_ctx_t *ui)
+{
+    size_t resolved = 0;
+    if (ui->selected_list_row > 0 &&
+        resolve_category_article_index(ui, ui->selected_category, ui->selected_list_row, &resolved)) {
+        ui->selected_index = resolved;
+    } else if (ui->category_count > 0 &&
+               resolve_category_article_index(ui, ui->selected_category, 1u, &resolved)) {
+        ui->selected_index = resolved;
+    } else {
+        ui->selected_index = 0;
+    }
+}
+
+size_t ui_category_starred_count(const ui_ctx_t *ui, size_t cat_idx)
+{
+    if (!ui || !ui->digest || !ui->state || cat_idx >= ui->category_count) {
+        return 0;
+    }
+    const char *key = ui->categories[cat_idx].key;
+    size_t starred = 0;
+    for (size_t a = 0; a < ui->digest->article_count; a++) {
+        const digest_article_t *art = &ui->digest->articles[a];
+        if (article_matches_category(art, key) && device_state_is_starred(ui->state, art->id)) {
+            starred++;
+        }
+    }
+    return starred;
+}
+
+size_t ui_format_category_row(const ui_ctx_t *ui, size_t cat_idx, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!ui || cat_idx >= ui->category_count) {
+        return 0;
+    }
+    const ui_category_entry_t *cat = &ui->categories[cat_idx];
+    const size_t starred = ui_category_starred_count(ui, cat_idx);
+    int n = 0;
+    if (starred > 0) {
+        n = snprintf(out, out_cap, "%s (%u) ★%u",
+                     cat->label,
+                     (unsigned)cat->article_count,
+                     (unsigned)starred);
+    } else {
+        n = snprintf(out, out_cap, "%s (%u)",
+                     cat->label,
+                     (unsigned)cat->article_count);
+    }
+    if (n < 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    if ((size_t)n >= out_cap) {
+        return out_cap - 1u;
+    }
+    return (size_t)n;
+}
+
 epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui)
 {
+    epd_rect_t empty = { 0, 0, 0, 0 };
+    if (!ui) {
+        return empty;
+    }
     const uint16_t vw = viewport_w(ui);
     if (ui->screen == UI_SCREEN_READER) {
         /* Top-right header star badge, 8-pixel aligned for SSD1677 partial refresh */
@@ -85,19 +252,22 @@ epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui)
         };
         return r;
     }
+    if (ui->screen == UI_SCREEN_LIST && ui->selected_list_row > 0) {
+        /* List screen: star badge on the currently selected article row */
+        const uint16_t row_h = list_row_height(ui);
+        const uint16_t header_h = ui->metrics.header_h_px;
+        const uint16_t max_rows = (uint16_t)((viewport_h(ui) - header_h - ui->metrics.footer_h_px) / row_h);
+        const size_t visible_row = (max_rows > 0) ? (ui->selected_list_row % max_rows) : 0;
+        epd_rect_t r = {
+            (uint16_t)((vw - 40u) & ~7u),
+            (uint16_t)(header_h + visible_row * row_h + 8u),
+            24u,
+            24u
+        };
+        return r;
+    }
 
-    /* List screen: star badge on the currently selected row */
-    const uint16_t row_h = list_row_height(ui);
-    const uint16_t header_h = ui->metrics.header_h_px;
-    const uint16_t max_rows = (uint16_t)((viewport_h(ui) - header_h - ui->metrics.footer_h_px) / row_h);
-    const size_t visible_row = (max_rows > 0) ? (ui->selected_index % max_rows) : 0;
-    epd_rect_t r = {
-        (uint16_t)((vw - 40u) & ~7u),
-        (uint16_t)(header_h + visible_row * row_h + 8u),
-        24u,
-        24u
-    };
-    return r;
+    return empty;
 }
 
 size_t ui_format_power_status(const ui_power_status_t *st, char *out, size_t out_cap)
@@ -261,25 +431,15 @@ const char *ui_category_badge(const char *category)
     if (!category || category[0] == '\0') {
         return "";
     }
-    if (strcmp(category, "physics") == 0) {
-        return "[物理]";
-    }
-    if (strcmp(category, "maker") == 0) {
-        return "[工作]";
-    }
-    if (strcmp(category, "yokohama") == 0) {
-        return "[横浜]";
-    }
-    if (strcmp(category, "ai_google") == 0) {
-        return "[AI]";
-    }
-    if (strcmp(category, "watch") == 0) {
-        return "[追跡]";
+    for (size_t i = 0; i < KNOWN_CATEGORY_COUNT; i++) {
+        if (strcmp(category, k_known_categories[i].key) == 0) {
+            return k_known_categories[i].badge;
+        }
     }
     return "";
 }
 
-static void render_list_screen(ui_ctx_t *ui)
+static void render_categories_screen(ui_ctx_t *ui)
 {
     const bool land = is_landscape(ui);
     const font_id_t fid = active_font_id(ui);
@@ -296,35 +456,103 @@ static void render_list_screen(ui_ctx_t *ui)
     epd_rect_t sep = { 0, (uint16_t)(ui->metrics.header_h_px - 2u), vw, 2 };
     epd_hal_fill_rect(ui->epd, sep, true, land);
 
-    if (!ui->digest || ui->digest->article_count == 0) {
+    if (ui->category_count == 0) {
+        const char *empty_msg = "記事がありません";
+        font_renderer_draw_slice(ui->font, ui->epd, fid,
+                                 ui->metrics.margin_x_px,
+                                 (uint16_t)(ui->metrics.header_h_px + 12u),
+                                 empty_msg, strlen(empty_msg), land);
         return;
     }
 
     const uint16_t row_h = list_row_height(ui);
     const uint16_t avail_h = (uint16_t)(vh - ui->metrics.header_h_px - ui->metrics.footer_h_px);
     const size_t per_page = (row_h > 0) ? (size_t)(avail_h / row_h) : 1u;
-    const size_t page_start = (per_page > 0) ? ((ui->selected_index / per_page) * per_page) : 0;
+    const size_t page_start = (per_page > 0) ? ((ui->selected_category / per_page) * per_page) : 0;
 
-    for (size_t r = 0; r < per_page && (page_start + r) < ui->digest->article_count; r++) {
-        const size_t idx = page_start + r;
-        const digest_article_t *art = &ui->digest->articles[idx];
+    for (size_t r = 0; r < per_page && (page_start + r) < ui->category_count; r++) {
+        const size_t cat_idx = page_start + r;
         const uint16_t row_y = (uint16_t)(ui->metrics.header_h_px + r * row_h);
 
-        /* Selection indicator bar on left */
-        if (idx == ui->selected_index) {
+        if (cat_idx == ui->selected_category) {
             epd_rect_t cursor = { 4, (uint16_t)(row_y + 6), 6, (uint16_t)(row_h - 12) };
             epd_hal_fill_rect(ui->epd, cursor, true, land);
         }
 
-        uint16_t text_x = ui->metrics.margin_x_px;
-        const char *cat_badge = ui_category_badge(art->category);
-        if (cat_badge[0] != '\0') {
-            uint16_t adv = font_renderer_draw_slice(
-                ui->font, ui->epd, fid,
-                text_x, (uint16_t)(row_y + 8),
-                cat_badge, strlen(cat_badge), land);
-            text_x = (uint16_t)(text_x + adv + 6u);
+        char row_buf[128];
+        size_t len = ui_format_category_row(ui, cat_idx, row_buf, sizeof(row_buf));
+        if (len > 0) {
+            font_renderer_draw_slice(ui->font, ui->epd, fid,
+                                     ui->metrics.margin_x_px, (uint16_t)(row_y + 8),
+                                     row_buf, len, land);
         }
+    }
+}
+
+static void render_list_screen(ui_ctx_t *ui)
+{
+    const bool land = is_landscape(ui);
+    const font_id_t fid = active_font_id(ui);
+    const uint16_t vw = viewport_w(ui);
+    const uint16_t vh = viewport_h(ui);
+
+    epd_hal_clear(ui->epd, true);
+
+    /* Header bar: active category label */
+    const char *hdr = "NO DIGEST";
+    if (ui->category_count > 0 && ui->selected_category < ui->category_count) {
+        hdr = ui->categories[ui->selected_category].label;
+    } else if (ui->digest && ui->digest->edition[0]) {
+        hdr = ui->digest->edition;
+    }
+    font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
+                             ui->metrics.margin_x_px, 6, hdr, strlen(hdr), land);
+    draw_power_badge(ui);
+    epd_rect_t sep = { 0, (uint16_t)(ui->metrics.header_h_px - 2u), vw, 2 };
+    epd_hal_fill_rect(ui->epd, sep, true, land);
+
+    const size_t cat_count = (ui->category_count > 0 && ui->selected_category < ui->category_count)
+                                 ? ui->categories[ui->selected_category].article_count
+                                 : 0u;
+    const size_t total_rows = 1u + cat_count; /* Row 0 is ALWAYS ".." */
+
+    const uint16_t row_h = list_row_height(ui);
+    const uint16_t avail_h = (uint16_t)(vh - ui->metrics.header_h_px - ui->metrics.footer_h_px);
+    const size_t per_page = (row_h > 0) ? (size_t)(avail_h / row_h) : 1u;
+    const size_t page_start = (per_page > 0) ? ((ui->selected_list_row / per_page) * per_page) : 0;
+
+    for (size_t r = 0; r < per_page && (page_start + r) < total_rows; r++) {
+        const size_t row_idx = page_start + r;
+        const uint16_t row_y = (uint16_t)(ui->metrics.header_h_px + r * row_h);
+
+        /* Selection indicator bar on left */
+        if (row_idx == ui->selected_list_row) {
+            epd_rect_t cursor = { 4, (uint16_t)(row_y + 6), 6, (uint16_t)(row_h - 12) };
+            epd_hal_fill_rect(ui->epd, cursor, true, land);
+        }
+
+        if (row_idx == 0) {
+            const char *back_label = "..  (カテゴリ一覧へ戻る)";
+            font_renderer_draw_slice(ui->font, ui->epd, fid,
+                                     ui->metrics.margin_x_px, (uint16_t)(row_y + 8),
+                                     back_label, strlen(back_label), land);
+            continue;
+        }
+
+        size_t art_idx = 0;
+        if (!resolve_category_article_index(ui, ui->selected_category, row_idx, &art_idx)) {
+            continue;
+        }
+        const digest_article_t *art = &ui->digest->articles[art_idx];
+        const bool starred = device_state_is_starred(ui->state, art->id);
+
+        uint16_t text_x = ui->metrics.margin_x_px;
+        const char *star_glyph = starred ? "★ " : "☆ ";
+        uint16_t adv = font_renderer_draw_slice(
+            ui->font, ui->epd, fid,
+            text_x, (uint16_t)(row_y + 8),
+            star_glyph, strlen(star_glyph), land);
+        text_x = (uint16_t)(text_x + adv + 4u);
 
         if (art->title) {
             font_renderer_draw_slice(ui->font, ui->epd, fid,
@@ -333,7 +561,7 @@ static void render_list_screen(ui_ctx_t *ui)
         }
 
         epd_rect_t badge = { (uint16_t)((vw - 40u) & ~7u), (uint16_t)(row_y + 8u), 24u, 24u };
-        draw_star_badge(ui, badge, device_state_is_starred(ui->state, art->id));
+        draw_star_badge(ui, badge, starred);
     }
 }
 
@@ -409,10 +637,30 @@ bool ui_render(ui_ctx_t *ui, epd_refresh_mode_t mode)
     }
     if (ui->screen == UI_SCREEN_READER) {
         render_reader_screen(ui);
-    } else {
+    } else if (ui->screen == UI_SCREEN_LIST) {
         render_list_screen(ui);
+    } else {
+        render_categories_screen(ui);
     }
     return epd_hal_flush(ui->epd, mode);
+}
+
+bool ui_handle_digest_reloaded(ui_ctx_t *ui)
+{
+    if (!ui || !ui->state || !ui->epd || !ui->font || !ui->layout_cache) {
+        return false;
+    }
+    rebuild_categories(ui);
+    ui->screen = UI_SCREEN_CATEGORIES;
+    if (ui->category_count == 0) {
+        ui->selected_category = 0;
+    } else if (ui->selected_category >= ui->category_count) {
+        ui->selected_category = ui->category_count - 1u;
+    }
+    ui->selected_list_row = 0;
+    ui->current_page = 0;
+    sync_selected_index(ui);
+    return ui_render(ui, EPD_REFRESH_FULL);
 }
 
 bool ui_init(ui_ctx_t *ui,
@@ -426,7 +674,9 @@ bool ui_init(ui_ctx_t *ui,
         return false;
     }
     memset(ui, 0, sizeof(*ui));
-    ui->screen = UI_SCREEN_LIST;
+    ui->screen = UI_SCREEN_CATEGORIES;
+    ui->selected_category = 0;
+    ui->selected_list_row = 0;
     ui->selected_index = 0;
     ui->current_page = 0;
     ui->digest = digest;
@@ -440,6 +690,8 @@ bool ui_init(ui_ctx_t *ui,
     ui->power.charging = false;
     ui->power.mode = UI_POWER_ACTIVE;
     sync_font_metrics(font, &ui->metrics);
+    rebuild_categories(ui);
+    sync_selected_index(ui);
 
     return ui_render(ui, EPD_REFRESH_FULL);
 }
@@ -450,18 +702,27 @@ bool ui_handle_event(ui_ctx_t *ui, ui_event_t ev)
         return false;
     }
 
-    const size_t count = ui->digest ? ui->digest->article_count : 0;
-
     switch (ev) {
     case UI_EV_NEXT:
-        if (ui->screen == UI_SCREEN_LIST) {
-            if (count == 0 || ui->selected_index + 1 >= count) {
+        if (ui->screen == UI_SCREEN_CATEGORIES) {
+            if (ui->category_count == 0 || ui->selected_category + 1u >= ui->category_count) {
                 return false;
             }
-            ui->selected_index++;
+            ui->selected_category++;
+            return ui_render(ui, EPD_REFRESH_FAST);
+        } else if (ui->screen == UI_SCREEN_LIST) {
+            const size_t cat_count = (ui->category_count > 0 && ui->selected_category < ui->category_count)
+                                         ? ui->categories[ui->selected_category].article_count
+                                         : 0u;
+            const size_t total_rows = 1u + cat_count;
+            if (ui->selected_list_row + 1u >= total_rows) {
+                return false;
+            }
+            ui->selected_list_row++;
+            sync_selected_index(ui);
             return ui_render(ui, EPD_REFRESH_FAST);
         } else {
-            if (!ensure_reader_layout(ui) || ui->current_page + 1 >= ui->layout_cache->page_count) {
+            if (!ensure_reader_layout(ui) || ui->current_page + 1u >= ui->layout_cache->page_count) {
                 return false;
             }
             ui->current_page++;
@@ -469,11 +730,18 @@ bool ui_handle_event(ui_ctx_t *ui, ui_event_t ev)
         }
 
     case UI_EV_PREV:
-        if (ui->screen == UI_SCREEN_LIST) {
-            if (ui->selected_index == 0) {
+        if (ui->screen == UI_SCREEN_CATEGORIES) {
+            if (ui->selected_category == 0) {
                 return false;
             }
-            ui->selected_index--;
+            ui->selected_category--;
+            return ui_render(ui, EPD_REFRESH_FAST);
+        } else if (ui->screen == UI_SCREEN_LIST) {
+            if (ui->selected_list_row == 0) {
+                return false;
+            }
+            ui->selected_list_row--;
+            sync_selected_index(ui);
             return ui_render(ui, EPD_REFRESH_FAST);
         } else {
             if (ui->current_page == 0) {
@@ -484,10 +752,28 @@ bool ui_handle_event(ui_ctx_t *ui, ui_event_t ev)
         }
 
     case UI_EV_SELECT:
-        if (ui->screen == UI_SCREEN_LIST && count > 0 && ui->selected_index < count) {
+        if (ui->screen == UI_SCREEN_CATEGORIES) {
+            if (ui->category_count == 0 || ui->selected_category >= ui->category_count) {
+                return false;
+            }
+            ui->screen = UI_SCREEN_LIST;
+            ui->selected_list_row = (ui->categories[ui->selected_category].article_count > 0) ? 1u : 0u;
+            sync_selected_index(ui);
+            return ui_render(ui, EPD_REFRESH_FAST);
+        } else if (ui->screen == UI_SCREEN_LIST) {
+            if (ui->selected_list_row == 0) {
+                /* Uniform confirm on ".." returns to Category List, preserving selected_category */
+                ui->screen = UI_SCREEN_CATEGORIES;
+                return ui_render(ui, EPD_REFRESH_FAST);
+            }
+            size_t art_idx = 0;
+            if (!resolve_category_article_index(ui, ui->selected_category, ui->selected_list_row, &art_idx)) {
+                return false;
+            }
+            ui->selected_index = art_idx;
             ui->screen = UI_SCREEN_READER;
             ui->current_page = 0;
-            device_state_mark_read(ui->state, ui->digest->articles[ui->selected_index].id);
+            device_state_mark_read(ui->state, ui->digest->articles[art_idx].id);
             return ui_render(ui, EPD_REFRESH_FAST);
         }
         return false;
@@ -500,7 +786,13 @@ bool ui_handle_event(ui_ctx_t *ui, ui_event_t ev)
         return false;
 
     case UI_EV_STAR:
-        if (count > 0 && ui->selected_index < count) {
+        if (ui->screen == UI_SCREEN_CATEGORIES) {
+            return false;
+        }
+        if (ui->screen == UI_SCREEN_LIST && ui->selected_list_row == 0) {
+            return false;
+        }
+        if (ui->digest && ui->digest->article_count > 0 && ui->selected_index < ui->digest->article_count) {
             const char *art_id = ui->digest->articles[ui->selected_index].id;
             bool now_starred = device_state_toggle_star(ui->state, art_id);
             /* Immediate local partial/region refresh (~0.6s) — no full screen flash! */

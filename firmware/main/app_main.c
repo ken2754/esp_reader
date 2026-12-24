@@ -142,10 +142,10 @@ void app_main(void)
 #ifdef ESP_PLATFORM
     esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
     if (wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
-        /* (a) Scheduled nightly 04:30 JST wake-up: sync, render fresh List, immediately sleep */
+        /* (a) Scheduled nightly 04:30 JST wake-up: sync, render fresh Categories, immediately sleep */
         ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
         run_wifi_sync_cycle("scheduled timer wake");
-        ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
+        ui_handle_digest_reloaded(&s_ui);
         ui_power_status_t active = read_ui_power_status(UI_POWER_ACTIVE);
         ui_set_power_status(&s_ui, &active);
         enter_nightly_deep_sleep("Nightly 04:30 JST sync complete");
@@ -179,7 +179,7 @@ void app_main(void)
                     STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME, &s_state);
             }
             if (run_wifi_sync_cycle("manual BOOT long-press")) {
-                ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
+                ui_handle_digest_reloaded(&s_ui);
                 ui_power_status_t active = read_ui_power_status(UI_POWER_ACTIVE);
                 ui_set_power_status(&s_ui, &active);
                 ui_refresh_power_badge(&s_ui);

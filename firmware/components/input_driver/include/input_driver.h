@@ -36,15 +36,15 @@ extern "C" {
 #define INPUT_BTN_COUNT 4u
 
 /*
- * Ergonomic Button-to-UI Event Mapping (List & Reader screens):
+ * Ergonomic Button-to-UI Event Mapping (Categories, List & Reader screens):
  *
- *   Button | Short Press (>=50 ms, released)       | Long Press (held)
- *   -------+---------------------------------------+----------------------------------------
- *   UP     | UI_EV_PREV                            | 1s -> UI_EV_TOGGLE_ORIENT
- *   DOWN   | UI_EV_NEXT                            | 1s -> UI_EV_TOGGLE_FONT
- *   PUSH   | List: UI_EV_SELECT / Reader: UI_EV_BACK | 1s -> UI_EV_STAR
- *   BOOT   | List: UI_EV_STAR   / Reader: UI_EV_STAR | 2s -> latches manual Wi-Fi sync flag
- *          |                                       |       (check input_driver_sync_requested())
+ *   Button | Short Press (>=50 ms, released)                                | Long Press (held)
+ *   -------+----------------------------------------------------------------+----------------------------------------
+ *   UP     | UI_EV_PREV                                                     | 1s -> UI_EV_TOGGLE_ORIENT
+ *   DOWN   | UI_EV_NEXT                                                     | 1s -> UI_EV_TOGGLE_FONT
+ *   PUSH   | Categories/List: UI_EV_SELECT / Reader: UI_EV_BACK             | 1s -> UI_EV_STAR
+ *   BOOT   | Categories: UI_EV_NONE / List & Reader: UI_EV_STAR             | 2s -> latches manual Wi-Fi sync flag
+ *          |                                                                |       (check input_driver_sync_requested())
  */
 
 typedef struct {
@@ -89,7 +89,7 @@ bool input_driver_init(input_driver_t *drv);
  * @param drv      Driver state struct.
  * @param raw_mask Bitmask of currently pressed buttons (INPUT_BTN_*; 1 = pressed).
  * @param dt_ms    Elapsed time since previous step in milliseconds (e.g. 20 ms at 50 Hz).
- * @param screen   Current active UI screen (UI_SCREEN_LIST or UI_SCREEN_READER).
+ * @param screen   Current active UI screen (UI_SCREEN_CATEGORIES, UI_SCREEN_LIST, or UI_SCREEN_READER).
  * @return Logical ui_event_t emitted on this step, or UI_EV_NONE.
  */
 ui_event_t input_driver_step(input_driver_t *drv,

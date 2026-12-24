@@ -45,6 +45,31 @@ static const char *SAMPLE_DIGEST_JSON =
 "  ]\n"
 "}\n";
 
+static const char *MULTI_CATEGORY_DIGEST_JSON =
+"{\n"
+"  \"schema_version\": 1,\n"
+"  \"edition\": \"2026-12-24-morning\",\n"
+"  \"generated_at\": \"2026-12-24T04:30:00Z\",\n"
+"  \"revision\": 4,\n"
+"  \"articles\": [\n"
+"    { \"id\": \"a_other\",   \"channel\": \"news\", \"category\": \"misc_unknown\", \"source\": \"S\", \"title\": \"Unknown Cat\", \"lead\": \"L\", \"paragraphs\": [\"P\"], \"url\": \"https://example.com/1\", \"tags\": [], \"edition\": \"2026-12-24-morning\" },\n"
+"    { \"id\": \"a_ai_1\",    \"channel\": \"news\", \"category\": \"ai_google\",    \"source\": \"S\", \"title\": \"AI 1\",        \"lead\": \"L\", \"paragraphs\": [\"P\"], \"url\": \"https://example.com/2\", \"tags\": [], \"edition\": \"2026-12-24-morning\" },\n"
+"    { \"id\": \"a_phys_1\",  \"channel\": \"news\", \"category\": \"physics\",      \"source\": \"S\", \"title\": \"Phys 1\",      \"lead\": \"L\", \"paragraphs\": [\"P\"], \"url\": \"https://example.com/3\", \"tags\": [], \"edition\": \"2026-12-24-morning\" },\n"
+"    { \"id\": \"a_maker_1\", \"channel\": \"news\", \"category\": \"maker\",        \"source\": \"S\", \"title\": \"Maker 1\",     \"lead\": \"L\", \"paragraphs\": [\"P\"], \"url\": \"https://example.com/4\", \"tags\": [], \"edition\": \"2026-12-24-morning\" },\n"
+"    { \"id\": \"a_phys_2\",  \"channel\": \"news\", \"category\": \"physics\",      \"source\": \"S\", \"title\": \"Phys 2\",      \"lead\": \"L\", \"paragraphs\": [\"P\"], \"url\": \"https://example.com/5\", \"tags\": [], \"edition\": \"2026-12-24-morning\" },\n"
+"    { \"id\": \"a_empty\",   \"channel\": \"news\", \"category\": \"\",             \"source\": \"S\", \"title\": \"Empty Cat\",   \"lead\": \"L\", \"paragraphs\": [\"P\"], \"url\": \"https://example.com/6\", \"tags\": [], \"edition\": \"2026-12-24-morning\" }\n"
+"  ]\n"
+"}\n";
+
+static const char *EMPTY_DIGEST_JSON =
+"{\n"
+"  \"schema_version\": 1,\n"
+"  \"edition\": \"2026-12-24-empty\",\n"
+"  \"generated_at\": \"2026-12-24T04:30:00Z\",\n"
+"  \"revision\": 5,\n"
+"  \"articles\": []\n"
+"}\n";
+
 static void test_ui_state_transitions_and_star_partial_refresh(void)
 {
     digest_doc_t digest;
@@ -63,17 +88,51 @@ static void test_ui_state_transitions_and_star_partial_refresh(void)
 
     ui_ctx_t ui;
     ASSERT_TRUE(ui_init(&ui, &digest, &state, &epd, &font, &cache));
-    ASSERT_EQ(ui.screen, UI_SCREEN_LIST);
-    ASSERT_EQ(ui.selected_index, 0);
+    ASSERT_EQ(ui.screen, UI_SCREEN_CATEGORIES);
+    ASSERT_EQ(ui.category_count, 2); /* maker, ai_google */
+    ASSERT_EQ(ui.selected_category, 0);
+    ASSERT_STR_EQ(ui.categories[0].key, "maker");
+    ASSERT_STR_EQ(ui.categories[1].key, "ai_google");
     ASSERT_EQ(epd.full_refresh_count, 1);
 
-    /* Move selection down in List */
+    /* Star is a no-op on Category List */
+    uint32_t partial_before = epd.partial_refresh_count;
+    ASSERT_TRUE(!ui_handle_event(&ui, UI_EV_STAR));
+    ASSERT_EQ(epd.partial_refresh_count, partial_before);
+    epd_rect_t cat_star = ui_star_badge_rect(&ui);
+    ASSERT_EQ(cat_star.w, 0);
+
+    /* Move down to ai_google category, clamping at bottom */
     ASSERT_TRUE(ui_handle_event(&ui, UI_EV_NEXT));
-    ASSERT_EQ(ui.selected_index, 1);
+    ASSERT_EQ(ui.selected_category, 1);
+    ASSERT_TRUE(!ui_handle_event(&ui, UI_EV_NEXT));
+
+    /* PUSH short enters UI_SCREEN_LIST filtered to ai_google, cursor on row 1 */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_EQ(ui.screen, UI_SCREEN_LIST);
+    ASSERT_EQ(ui.selected_category, 1);
+    ASSERT_EQ(ui.selected_list_row, 1);
+    ASSERT_EQ(ui.selected_index, 1); /* news_0002 */
+
+    /* Move UP onto row 0 (".."), verify Star is a no-op there */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_PREV));
+    ASSERT_EQ(ui.selected_list_row, 0);
+    ASSERT_TRUE(!ui_handle_event(&ui, UI_EV_STAR));
+    ASSERT_EQ(ui_star_badge_rect(&ui).w, 0);
+
+    /* Uniform confirm (PUSH short) on ".." returns to Categories preserving cursor */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_EQ(ui.screen, UI_SCREEN_CATEGORIES);
+    ASSERT_EQ(ui.selected_category, 1);
+
+    /* Re-enter ai_google List */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_EQ(ui.screen, UI_SCREEN_LIST);
+    ASSERT_EQ(ui.selected_list_row, 1);
 
     /* Star toggle in List -> immediate partial/region refresh, NO full refresh */
     uint32_t full_before = epd.full_refresh_count;
-    uint32_t partial_before = epd.partial_refresh_count;
+    partial_before = epd.partial_refresh_count;
     ASSERT_TRUE(ui_handle_event(&ui, UI_EV_STAR));
     ASSERT_EQ(epd.full_refresh_count, full_before);
     ASSERT_EQ(epd.partial_refresh_count, partial_before + 1);
@@ -108,9 +167,91 @@ static void test_ui_state_transitions_and_star_partial_refresh(void)
     ASSERT_EQ(state.pref_font_scale, 2);
     ASSERT_EQ(cache.recompute_count, 3);
 
-    /* Back to List */
+    /* Back to List -> preserves selected category & article cursor */
     ASSERT_TRUE(ui_handle_event(&ui, UI_EV_BACK));
     ASSERT_EQ(ui.screen, UI_SCREEN_LIST);
+    ASSERT_EQ(ui.selected_category, 1);
+    ASSERT_EQ(ui.selected_list_row, 1);
+
+    /* Orient/font toggles also work on List and Categories */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_TOGGLE_ORIENT));
+    ASSERT_EQ(state.pref_orient, LAYOUT_ORIENT_PORTRAIT);
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_PREV)); /* -> ".." */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT)); /* -> Categories */
+    ASSERT_EQ(ui.screen, UI_SCREEN_CATEGORIES);
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_TOGGLE_FONT));
+    ASSERT_EQ(state.pref_font_scale, 1);
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_TOGGLE_ORIENT));
+    ASSERT_EQ(state.pref_orient, LAYOUT_ORIENT_LANDSCAPE);
+
+    digest_doc_free(&digest);
+}
+
+static void test_ui_category_tree_grouping_and_reload(void)
+{
+    digest_doc_t digest;
+    digest_doc_init(&digest);
+    layout_cache_t cache;
+    layout_cache_init(&cache);
+    device_state_t state;
+    device_state_init_default(&state);
+    epd_hal_t epd;
+    font_renderer_t font;
+
+    ASSERT_TRUE(epd_hal_init(&epd));
+    font_renderer_init(&font, NULL, NULL);
+    ASSERT_TRUE(storage_parse_digest_json(MULTI_CATEGORY_DIGEST_JSON,
+                                          strlen(MULTI_CATEGORY_DIGEST_JSON),
+                                          &digest, &cache));
+
+    /* Star one physics article before init */
+    device_state_toggle_star(&state, "a_phys_2");
+
+    ui_ctx_t ui;
+    ASSERT_TRUE(ui_init(&ui, &digest, &state, &epd, &font, &cache));
+    ASSERT_EQ(ui.screen, UI_SCREEN_CATEGORIES);
+    /* Canonical order: physics(2), maker(1), ai_google(1), other(2) */
+    ASSERT_EQ(ui.category_count, 4);
+    ASSERT_STR_EQ(ui.categories[0].key, "physics");
+    ASSERT_EQ(ui.categories[0].article_count, 2);
+    ASSERT_EQ(ui_category_starred_count(&ui, 0), 1);
+
+    char row[128];
+    ASSERT_TRUE(ui_format_category_row(&ui, 0, row, sizeof(row)) > 0);
+    ASSERT_STR_EQ(row, "[物理] 理論・量子・素粒子 (2) ★1");
+
+    ASSERT_STR_EQ(ui.categories[1].key, "maker");
+    ASSERT_EQ(ui.categories[1].article_count, 1);
+    ASSERT_EQ(ui_category_starred_count(&ui, 1), 0);
+    ui_format_category_row(&ui, 1, row, sizeof(row));
+    ASSERT_STR_EQ(row, "[工作] ZMK・ESP32 (1)");
+
+    ASSERT_STR_EQ(ui.categories[2].key, "ai_google");
+    ASSERT_EQ(ui.categories[2].article_count, 1);
+    ASSERT_STR_EQ(ui.categories[3].key, "other");
+    ASSERT_EQ(ui.categories[3].article_count, 2);
+
+    /* Reload with empty digest while cursor is stale & on Reader */
+    ui_power_status_t pwr = { .available = true, .battery_pct = 64, .charging = false, .mode = UI_POWER_ACTIVE };
+    ui_set_power_status(&ui, &pwr);
+    ui.screen = UI_SCREEN_READER;
+    ui.selected_category = 3;
+    ui.selected_list_row = 2;
+
+    digest_doc_free(&digest);
+    digest_doc_init(&digest);
+    ASSERT_TRUE(storage_parse_digest_json(EMPTY_DIGEST_JSON, strlen(EMPTY_DIGEST_JSON),
+                                          &digest, &cache));
+    ASSERT_TRUE(ui_handle_digest_reloaded(&ui));
+    ASSERT_EQ(ui.screen, UI_SCREEN_CATEGORIES);
+    ASSERT_EQ(ui.category_count, 0);
+    ASSERT_EQ(ui.selected_category, 0);
+    ASSERT_EQ(ui.selected_list_row, 0);
+    ASSERT_EQ(ui.power.battery_pct, 64); /* preserved across reload */
+    ASSERT_TRUE(!ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_TRUE(!ui_handle_event(&ui, UI_EV_NEXT));
+    ASSERT_TRUE(!ui_handle_event(&ui, UI_EV_PREV));
+    ASSERT_TRUE(!ui_handle_event(&ui, UI_EV_STAR));
 
     digest_doc_free(&digest);
 }
@@ -283,8 +424,10 @@ static void test_ui_power_status_and_sleep_indicator(void)
 
     ui_ctx_t ui;
     ASSERT_TRUE(ui_init(&ui, &digest, &state, &epd, &font, &cache));
-    epd_rect_t list_pwr = ui_power_badge_rect(&ui);
-    ASSERT_EQ(list_pwr.x % 8u, 0);
+    /* Categories screen: sleep indicator partial refresh */
+    ASSERT_EQ(ui.screen, UI_SCREEN_CATEGORIES);
+    epd_rect_t cat_pwr = ui_power_badge_rect(&ui);
+    ASSERT_EQ(cat_pwr.x % 8u, 0);
 
     ui_power_status_t live = { .available = true, .battery_pct = 72, .charging = false, .mode = UI_POWER_ACTIVE };
     ui_set_power_status(&ui, &live);
@@ -294,12 +437,27 @@ static void test_ui_power_status_and_sleep_indicator(void)
     ASSERT_EQ(epd.partial_refresh_count, partials_before + 1);
     ASSERT_EQ(epd.last_partial_rect.x % 8u, 0);
 
-    /* Reader screen: power badge must not overlap Star badge */
+    /* List screen: sleep indicator partial refresh */
     ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_EQ(ui.screen, UI_SCREEN_LIST);
+    epd_rect_t list_pwr = ui_power_badge_rect(&ui);
+    ASSERT_EQ(list_pwr.x % 8u, 0);
+    partials_before = epd.partial_refresh_count;
+    ASSERT_TRUE(ui_show_sleep_indicator(&ui));
+    ASSERT_EQ(epd.partial_refresh_count, partials_before + 1);
+    ASSERT_EQ(epd.last_partial_rect.x % 8u, 0);
+
+    /* Reader screen: power badge must not overlap Star badge & sleep indicator refreshes */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    ASSERT_EQ(ui.screen, UI_SCREEN_READER);
     epd_rect_t reader_pwr = ui_power_badge_rect(&ui);
     epd_rect_t reader_star = ui_star_badge_rect(&ui);
     ASSERT_TRUE(reader_pwr.x + reader_pwr.w <= reader_star.x);
     ASSERT_EQ(reader_pwr.x % 8u, 0);
+    partials_before = epd.partial_refresh_count;
+    ASSERT_TRUE(ui_show_sleep_indicator(&ui));
+    ASSERT_EQ(epd.partial_refresh_count, partials_before + 1);
+    ASSERT_EQ(epd.last_partial_rect.x % 8u, 0);
 
     digest_doc_free(&digest);
 }
@@ -307,6 +465,7 @@ static void test_ui_power_status_and_sleep_indicator(void)
 void run_ui_state_tests(void)
 {
     RUN_TEST(test_ui_state_transitions_and_star_partial_refresh);
+    RUN_TEST(test_ui_category_tree_grouping_and_reload);
     RUN_TEST(test_ui_category_badge_mapping);
     RUN_TEST(test_ui_power_status_and_sleep_indicator);
     RUN_TEST(test_epd_auto_full_refresh_and_sleep);

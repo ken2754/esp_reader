@@ -37,9 +37,9 @@ static ui_event_t map_short_press(unsigned idx, ui_screen_t screen)
     case BTN_IDX_DOWN:
         return UI_EV_NEXT;
     case BTN_IDX_PUSH:
-        return (screen == UI_SCREEN_LIST) ? UI_EV_SELECT : UI_EV_BACK;
+        return (screen == UI_SCREEN_READER) ? UI_EV_BACK : UI_EV_SELECT;
     case BTN_IDX_BOOT:
-        return UI_EV_STAR;
+        return (screen == UI_SCREEN_CATEGORIES) ? UI_EV_NONE : UI_EV_STAR;
     default:
         return UI_EV_NONE;
     }

@@ -29,12 +29,17 @@ from src.fetcher import (
     CHANNEL_NEWS,
     DEFAULT_GOOGLE_NEWS_QUERIES,
     DEFAULT_MAX_ARTICLES,
+    DEFAULT_MIN_BODY_EXCERPT_CHARS,
+    DirectRSSSource,
     GoogleNewsQuery,
     GoogleNewsRSSSource,
     LocalFeedFileSource,
     LocalFeedSpec,
     SourceRegistry,
+    deduplicate_items,
     enrich_items_with_excerpts,
+    filter_items_by_min_body,
+    get_min_body_chars,
     select_balanced_items,
 )
 from src.gcs_store import GCSStore, LocalDirectoryStore, StateStore
@@ -43,6 +48,7 @@ from src.summarizer import (
     GeminiSummarizer,
     HeuristicSummarizer,
     build_digest_document,
+    deduplicate_candidates,
 )
 from src.topics import get_active_topic_slugs, index_articles_by_id, update_topics_watch
 
@@ -135,6 +141,7 @@ def run_batch(
     now_iso: str | None = None,
     enrich_excerpts: bool = False,
     summary_workers: int = DEFAULT_SUMMARY_WORKERS,
+    min_body_chars: int = 0,
 ) -> dict[str, Any]:
     """Execute one stateless batch run against ``store``.
 
@@ -142,11 +149,15 @@ def run_batch(
     1. Read ``device_state.json``, prior ``topics_watch.json``, and prior ``digest_latest.json``
        from GCS (missing objects on first run are handled cleanly).
     2. Run the star-to-topic promotion/decay/immediate-unstar loop -> new ``topics_watch.json``.
-    3. Fetch cross-media Google News RSS items across core categories + dynamic ``watch`` queries.
-    4. Best-effort fetch readable article body excerpts when ``enrich_excerpts=True``.
-    5. Translate and format all items (EN + JP) into rich Japanese text-only deep-dive blocks
+    3. Fetch a generous candidate pool from Google News RSS + supplemental direct RSS feeds.
+    4. When ``enrich_excerpts=True``, decode Google News URLs and fetch real article bodies;
+       **drop any item shorter than ``min_body_chars``** so Gemini never pads from headlines.
+    5. Run post-enrichment deterministic similarity dedup (keeping the richest body excerpt)
+       followed by single-call LLM event-level dedup (catching cross-source & EN<->JP dupes).
+    6. Select a category-balanced set of up to ``max_articles`` body-backed, distinct stories.
+    7. Translate and format all selected items into rich Japanese text-only deep-dive blocks
        using bounded concurrency (``summary_workers``).
-    6. Write ``topics_watch.json`` and ``digest_latest.json`` with ``if_generation_match`` concurrency.
+    8. Write ``topics_watch.json`` and ``digest_latest.json`` with ``if_generation_match`` concurrency.
     """
     ts = now_iso or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     target_edition = edition or default_edition()
@@ -166,21 +177,48 @@ def run_batch(
     active_topics = get_active_topic_slugs(next_topics_watch)
     logger.info("Active watch topics (%d): %s", len(active_topics), active_topics)
 
+    candidate_limit = (
+        min(max(max_articles * 3, 60), 120) if enrich_excerpts else max_articles
+    )
     fetched_items = registry.fetch_all(
         topics=active_topics,
-        max_items_per_source=max_articles,
+        max_items_per_source=candidate_limit,
+        deduplicate=False,
     )
-    raw_items = select_balanced_items(fetched_items, max_items=max_articles)
+    pre_dedup_count = len(fetched_items)
+    raw_items = deduplicate_items(fetched_items)
+    dedup_removed_det = pre_dedup_count - len(raw_items)
 
     excerpts_enriched = 0
+    dropped_unfetchable = 0
     if enrich_excerpts and raw_items:
         raw_items = enrich_items_with_excerpts(raw_items, max_workers=summary_workers)
         excerpts_enriched = sum(1 for it in raw_items if it.body_excerpt)
         logger.info(
-            "Fetched readable body excerpts for %d/%d articles",
+            "Fetched readable body excerpts for %d/%d candidates",
             excerpts_enriched,
             len(raw_items),
         )
+        if min_body_chars > 0:
+            raw_items, dropped_unfetchable = filter_items_by_min_body(
+                raw_items, min_body_chars=min_body_chars
+            )
+            logger.info(
+                "Dropped %d unfetchable/short-body candidates (min_body_chars=%d); %d remain",
+                dropped_unfetchable,
+                min_body_chars,
+                len(raw_items),
+            )
+        # Re-run deterministic dedup now that decoded URLs and excerpt lengths are known.
+        after_enrich_count = len(raw_items)
+        raw_items = deduplicate_items(raw_items)
+        dedup_removed_det += after_enrich_count - len(raw_items)
+
+    pre_llm_dedup = len(raw_items)
+    raw_items = deduplicate_candidates(raw_items, summarizer=summarizer)
+    dedup_removed_llm = pre_llm_dedup - len(raw_items)
+
+    raw_items = select_balanced_items(raw_items, max_items=max_articles)
 
     articles = _summarize_items(
         raw_items=raw_items,
@@ -221,7 +259,11 @@ def run_batch(
     return {
         "edition": target_edition,
         "articles_count": len(articles),
+        "candidates_fetched": pre_dedup_count,
         "excerpts_enriched": excerpts_enriched,
+        "dropped_unfetchable": dropped_unfetchable,
+        "dedup_removed_deterministic": dedup_removed_det,
+        "dedup_removed_llm": dedup_removed_llm,
         "categories": category_counts,
         "active_topics": active_topics,
         "digest_revision": written_digest.revision,
@@ -278,6 +320,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=int(os.environ.get("DIGEST_SUMMARY_WORKERS", str(DEFAULT_SUMMARY_WORKERS))),
         help=f"Bounded worker threads for excerpt extraction and Gemini summarization (default: {DEFAULT_SUMMARY_WORKERS}).",
     )
+    parser.add_argument(
+        "--min-body-chars",
+        type=int,
+        default=get_min_body_chars(DEFAULT_MIN_BODY_EXCERPT_CHARS),
+        help=(
+            "Minimum extracted article body characters required in live mode; "
+            f"unfetchable/headline-only items are dropped (default: {DEFAULT_MIN_BODY_EXCERPT_CHARS})."
+        ),
+    )
     return parser
 
 
@@ -330,11 +381,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         registry = SourceRegistry([LocalFeedFileSource(feed_specs)])
         summarizer: ArticleSummarizer = HeuristicSummarizer()
         enrich_excerpts = False
+        min_body_chars = 0
     else:
         store = GCSStore()
-        registry = SourceRegistry([GoogleNewsRSSSource(load_queries_from_env())])
+        registry = SourceRegistry(
+            [
+                GoogleNewsRSSSource(load_queries_from_env()),
+                DirectRSSSource(),
+            ]
+        )
         summarizer = GeminiSummarizer()
         enrich_excerpts = True
+        min_body_chars = args.min_body_chars
 
     summary = run_batch(
         store=store,
@@ -344,6 +402,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_articles=args.max_articles,
         enrich_excerpts=enrich_excerpts,
         summary_workers=args.summary_workers,
+        min_body_chars=min_body_chars,
     )
     logger.info("Batch run complete: %s", json.dumps(summary, ensure_ascii=False))
     return 0

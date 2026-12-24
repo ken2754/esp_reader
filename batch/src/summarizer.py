@@ -59,6 +59,22 @@ class GeminiArticleFields(BaseModel):
     )
 
 
+class DeduplicationResult(BaseModel):
+    """Structured output for single-call cross-source / cross-language event deduplication."""
+
+    keep_indices: list[int] = Field(
+        description=(
+            "0-based indices of distinct news events to keep (sorted ascending). "
+            "For any event covered by multiple outlets or in both English and Japanese, "
+            "keep ONLY the single index with the richest, most informative source excerpt."
+        )
+    )
+    merged_notes: list[str] = Field(
+        default_factory=list,
+        description="Optional short notes listing duplicate clusters removed.",
+    )
+
+
 def normalize_tag(raw: str) -> str | None:
     """Normalize an arbitrary tag string to match ``^[a-z0-9][a-z0-9_-]*$`` (max 48 chars)."""
     slug = raw.strip().lower().replace(" ", "-").replace("/", "-")
@@ -221,20 +237,23 @@ class GeminiSummarizer(ArticleSummarizer):
         has_excerpt = bool((item.body_excerpt or "").strip())
         if has_excerpt:
             source_body_block = (
-                "Fetched Article Body Excerpt (primary factual source):\n"
+                "Fetched Article Body Excerpt (ONLY primary factual source — ground every claim in this text):\n"
                 f"{item.body_excerpt.strip()}\n"
             )
             grounding_note = (
-                "- Use the fetched article body excerpt and snippet as the primary factual source.\n"
+                "- Use the fetched article body excerpt and RSS snippet as the sole factual basis.\n"
+                "- NEVER invent, pad, or speculate about quotes, numbers, benchmarks, dates, prices, "
+                "or announcements that are not stated in the excerpt.\n"
+                "- Match depth and paragraph count to the actual facts present in the excerpt (do not pad thin sections).\n"
             )
         else:
             source_body_block = (
-                "Fetched Article Body Excerpt: (unavailable due to redirect/paywall/fetch limit — "
+                "Fetched Article Body Excerpt: (unavailable — "
                 "use headline & RSS snippet only for confirmed facts)\n"
             )
             grounding_note = (
                 "- Full article body was unavailable; state confirmed facts strictly from the headline/snippet, "
-                "and explicitly frame broader explanations as general background/context.\n"
+                "and NEVER invent specific details not present in the snippet.\n"
             )
 
         prompt = (
@@ -259,7 +278,7 @@ class GeminiSummarizer(ArticleSummarizer):
             "  (5) open questions, limitations, and what to watch next.\n"
             "- HONESTY & FACTUAL GROUNDING (CRITICAL):\n"
             f"{grounding_note}"
-            "  Clearly distinguish confirmed facts reported in the source from general background explanation "
+            "  Clearly distinguish confirmed facts reported in the excerpt from general background explanation "
             "and context (e.g., phrasing such as 「一般的な背景として」「この分野では」「今回報じられた点からは」). "
             "NEVER fabricate quotes, numbers, dates, benchmarks, prices, or unconfirmed announcements.\n"
             "- Preserve technical accuracy (theoretical/quantum physics terms, ZMK/split keyboard/ESP32-S3/ESP-IDF/"
@@ -297,3 +316,86 @@ class GeminiSummarizer(ArticleSummarizer):
             tags=list(parsed.tags) + list(item.raw_tags),
             category=target_cat,
         )
+
+
+def deduplicate_candidates(
+    candidates: Sequence[RawItem],
+    summarizer: Any,
+) -> list[RawItem]:
+    """Single-call LLM event-level deduplication across outlets and languages (EN <-> JP).
+
+    Passes ``(idx, category, source, title, excerpt_snippet[:240])`` for each candidate
+    and keeps only the single richest source per distinct news event. Gracefully falls
+    back to returning ``list(candidates)`` unchanged when using a non-Gemini summarizer
+    or when the LLM call fails or returns invalid indices.
+    """
+    if len(candidates) <= 1:
+        return list(candidates)
+    get_client = getattr(summarizer, "_get_client", None)
+    model = getattr(summarizer, "model", None)
+    if not callable(get_client) or not model:
+        return list(candidates)
+
+    lines: list[str] = []
+    for idx, item in enumerate(candidates):
+        snippet = (item.body_excerpt or item.summary or "").replace("\n", " ").strip()[:240]
+        excerpt_len = len((item.body_excerpt or "").strip())
+        lines.append(
+            f"[{idx}] cat={item.category} lang={item.language} excerpt_len={excerpt_len} "
+            f"source={item.source!r} title={item.title!r} snippet={snippet!r}"
+        )
+
+    prompt = (
+        "You are a news editor deduplicating candidate articles for a daily e-paper digest.\n"
+        "Identify clusters of articles that report on the EXACT SAME underlying news event, "
+        "announcement, release, or paper — INCLUDING cross-language duplicates where one article "
+        "is in English and another is in Japanese.\n"
+        "Rules:\n"
+        "- For each distinct news event, keep EXACTLY ONE article index: prefer the item with "
+        "the largest excerpt_len and most specific factual coverage.\n"
+        "- Do NOT merge distinct stories merely because they share a broad topic (e.g., two different "
+        "ESP32 projects, two different Yokohama events, or two different physics papers must BOTH be kept).\n"
+        "- Return `keep_indices` as a sorted list of unique 0-based integers from the candidate list.\n\n"
+        "Candidates:\n"
+        + "\n".join(lines)
+    )
+
+    try:
+        client = get_client()
+        interaction = client.interactions.create(
+            model=model,
+            input=prompt,
+            store=False,
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": DeduplicationResult.model_json_schema(),
+            },
+        )
+        parsed = DeduplicationResult.model_validate_json(interaction.output_text)
+        valid_indices: list[int] = []
+        seen: set[int] = set()
+        for raw_idx in parsed.keep_indices:
+            if isinstance(raw_idx, int) and 0 <= raw_idx < len(candidates) and raw_idx not in seen:
+                seen.add(raw_idx)
+                valid_indices.append(raw_idx)
+        if not valid_indices:
+            logger.warning("LLM dedup returned no valid indices; keeping all %d candidates", len(candidates))
+            return list(candidates)
+        valid_indices.sort()
+        removed = len(candidates) - len(valid_indices)
+        logger.info(
+            "LLM event-level dedup kept %d/%d candidates (removed %d duplicates; notes=%s)",
+            len(valid_indices),
+            len(candidates),
+            removed,
+            parsed.merged_notes[:5],
+        )
+        return [candidates[i] for i in valid_indices]
+    except Exception as exc:  # noqa: BLE001 - fall back to deterministic dedup on LLM failure
+        logger.warning(
+            "LLM event-level dedup failed (%s); falling back to deterministic dedup (%d items)",
+            exc,
+            len(candidates),
+        )
+        return list(candidates)

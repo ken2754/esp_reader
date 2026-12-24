@@ -12,12 +12,15 @@ Offline-first Japanese news digest reader targeting the **Waveshare ESP32-S3-WRO
 - **Fonts (`components/font_renderer`, `tools/gen_jp_fonts.py`)**: Memory-mapped **EPDF v1** 1bpp Japanese bitmap pack (`jp_16_reg` + `jp_24_reg`) in the 2 MB `fonts` partition (`0x310000`, subtype `0x40`).
 - **Storage (`components/storage`)**: FAT32 microSD card mounted at `/sdcard` via SDSPI on `SPI3_HOST` (`MISO=GPIO15, CLK=GPIO16, MOSI=GPIO17, CS=GPIO18`) storing `digest_latest.json` (including article `category` metadata) and `device_state.json` with atomic write+rename.
 - **Power & Battery (`components/power_pmic`)**: AXP2101 PMIC (`0x34`) on `I2C_NUM_0` (`SDA=GPIO41, SCL=GPIO42, 100 kHz`) matching `ken2754/ESPresso`. Reads fuel gauge `0xA4` with 14-bit VBAT ADC `0x34` fallback (`3300–4200 mV`) and charging/VBUS state (`0x00`/`0x01`). Top-right header bar renders ASCII 1bpp status (`85%`, `CHG 85%`, `85% SYNC`, `85% SLP`, or `--% SLP` when PMIC is unavailable). Before deep sleep, disables ADC (`0x30=0x00`) and clears IRQs (`0x44..0x49`).
-- **UI (`components/ui_state`)**: List view shows concise Japanese category badges (`[物理]`, `[工作]`, `[横浜]`, `[AI]`, `[追跡]`) alongside article titles and 1bpp Star indicators; Reader view renders paginated Japanese text with kinsoku line breaking (up to `1024` lines / `64` pages per article, `50` articles / `30` paragraphs per article in BSS/heap).
+- **UI (`components/ui_state`)**: 3-level category-tree navigation so browsing 20–50 articles never requires flat scrolling:
+  1. **Categories (`UI_SCREEN_CATEGORIES`, default initial screen after boot / sync)**: Lists non-empty categories in canonical order (`[物理] 理論・量子・素粒子`, `[工作] ZMK・ESP32`, `[横浜] 観光・イベント`, `[AI] Gemini・Antigravity`, `[追跡] スター連動`, plus `[他] その他` fallback) with article and starred counts (e.g. `[物理] 理論・量子・素粒子 (8) ★1`).
+  2. **Article List (`UI_SCREEN_LIST`)**: Row `0` is always `..  (カテゴリ一覧へ戻る)`; rows `1..N` list articles in the selected category with `★`/`☆` indicators and 1bpp Star badges. Entering a category places the cursor on row `1` (first article) when non-empty.
+  3. **Reader (`UI_SCREEN_READER`)**: Paginated Japanese text with kinsoku line breaking (up to `1024` lines / `64` pages per article, `50` articles / `30` paragraphs per article in BSS/heap).
 - **Input & Power (`components/input_driver`, `components/wifi_sync`)**:
   - 50 Hz (20 ms) debounced poller on Active-Low jog switch + BOOT button (`GPIO4/5/6/0`), Audio PA (`GPIO39`) held LOW across deep sleep.
-  - Auto-sleeps after **60 s idle** (first drawing **`SLP`** in the header bar via partial refresh) with EXT0 wakeup on `GPIO0` (`BOOT`) and timer wakeup at the next **04:30 JST** (8 h fallback if RTC time is unsynced).
+  - Auto-sleeps after **60 s idle** (first drawing **`SLP`** in the header bar via partial refresh on any screen) with EXT0 wakeup on `GPIO0` (`BOOT`) and timer wakeup at the next **04:30 JST** (8 h fallback if RTC time is unsynced).
   - Automatic Wi-Fi + Cloud Run Sync API synchronization (showing **`SYNC`** in the header bar while active) runs on:
-    1. **Scheduled 04:30 JST timer wake**: uploads dirty state (`PUT /v1/state`), fetches latest digest (`GET /v1/digest?since_revision=<rev>`, handling `304 Not Modified`), renders the updated List screen onto the e-paper, shows `SLP`, and immediately returns to deep sleep so the fresh morning digest is already displayed when you wake up.
+    1. **Scheduled 04:30 JST timer wake**: uploads dirty state (`PUT /v1/state`), fetches latest digest (`GET /v1/digest?since_revision=<rev>`, handling `304 Not Modified`), calls `ui_handle_digest_reloaded()` to render the fresh Categories screen, shows `SLP`, and immediately returns to deep sleep so the fresh morning digest is already displayed when you wake up.
     2. **Cold boot with empty SD card**: fetches initial digest automatically.
     3. **Manual `BOOT` 2 s long-press**: on-demand sync.
 
@@ -25,12 +28,12 @@ Offline-first Japanese news digest reader targeting the **Waveshare ESP32-S3-WRO
 
 All buttons are Active-Low with internal pull-ups (`UP=GPIO4`, `PUSH=GPIO5`, `DOWN=GPIO6`, `BOOT=GPIO0`).
 
-| Button | GPIO | Short Press (List) | Short Press (Reader) | Long Press (1 s / 2 s) |
-| --- | --- | --- | --- | --- |
-| **UP** | `GPIO4` | Previous article (`UI_EV_PREV`) | Previous page (`UI_EV_PREV`) | **1 s**: Toggle Portrait / Landscape (`UI_EV_TOGGLE_ORIENT`) |
-| **DOWN** | `GPIO6` | Next article (`UI_EV_NEXT`) | Next page (`UI_EV_NEXT`) | **1 s**: Toggle Font Size 16 px / 24 px (`UI_EV_TOGGLE_FONT`) |
-| **PUSH** | `GPIO5` | Open article (`UI_EV_SELECT`) | Back to List (`UI_EV_BACK`) | **1 s**: Toggle Star (`UI_EV_STAR`) |
-| **BOOT** | `GPIO0` | Toggle Star (`UI_EV_STAR`) | Toggle Star (`UI_EV_STAR`) | **2 s**: Manual Wi-Fi + Sync API sync (also wakes from deep sleep) |
+| Button | GPIO | Short Press (Categories) | Short Press (List) | Short Press (Reader) | Long Press (1 s / 2 s, all screens) |
+| --- | --- | --- | --- | --- | --- |
+| **UP** | `GPIO4` | Previous category (`UI_EV_PREV`) | Previous row incl. `..` (`UI_EV_PREV`) | Previous page (`UI_EV_PREV`) | **1 s**: Toggle Portrait / Landscape (`UI_EV_TOGGLE_ORIENT`) |
+| **DOWN** | `GPIO6` | Next category (`UI_EV_NEXT`) | Next row (`UI_EV_NEXT`) | Next page (`UI_EV_NEXT`) | **1 s**: Toggle Font Size 16 px / 24 px (`UI_EV_TOGGLE_FONT`) |
+| **PUSH** | `GPIO5` | Enter category (`UI_EV_SELECT`) | `..`: Back to Categories / article: Open Reader (`UI_EV_SELECT`) | Back to List (`UI_EV_BACK`) | **1 s**: Toggle Star (`UI_EV_STAR`, no-op on Categories / `..`) |
+| **BOOT** | `GPIO0` | No-op (`UI_EV_NONE`) | Toggle Star (`UI_EV_STAR`, no-op on `..`) | Toggle Star (`UI_EV_STAR`) | **2 s**: Manual Wi-Fi + Sync API sync (also wakes from deep sleep) |
 
 ## 1. Host Unit Tests (No ESP-IDF Required)
 

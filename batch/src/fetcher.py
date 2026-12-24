@@ -17,7 +17,9 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import html
+import json
 import logging
+import os
 import re
 import urllib.parse
 import urllib.request
@@ -69,18 +71,43 @@ DEFAULT_CATEGORY_QUOTAS: dict[str, int] = {
     CATEGORY_AI_GOOGLE: 6,
 }
 
-# Article excerpt extraction defaults.
+# Article excerpt extraction & strict body-text gate defaults.
 DEFAULT_EXCERPT_TIMEOUT_SECONDS = 7.0
 DEFAULT_EXCERPT_MAX_CHARS = 6000
 DEFAULT_EXCERPT_MAX_BYTES = 512 * 1024
+DEFAULT_MIN_BODY_EXCERPT_CHARS = 300
+MIN_BODY_EXCERPT_CHARS = DEFAULT_MIN_BODY_EXCERPT_CHARS
+DEFAULT_TITLE_SIM_THRESHOLD = 0.55
+DEFAULT_BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+)
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
-_TITLE_DEDUP_RE = re.compile(r"[\s\-_|:：・,、。.\"'「」『』()（）\[\]【】!?！？]+")
+_TITLE_DEDUP_RE = re.compile(r"[\s\-_|:：・,、。.\"'「」『』()（）\[\]【】!?！？/／]+")
+_ASCII_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 _CHARSET_RE = re.compile(r"charset=([a-zA-Z0-9_\-]+)", re.IGNORECASE)
+_GNEWS_SG_RE = re.compile(r'data-n-a-sg="([^"]+)"')
+_GNEWS_TS_RE = re.compile(r'data-n-a-ts="([^"]+)"')
 _ATOM_NS = "{http://www.w3.org/2005/Atom}"
 
 GOOGLE_NEWS_RSS_BASE = "https://news.google.com/rss/search"
+GOOGLE_NEWS_BATCHEXECUTE_URL = "https://news.google.com/_/DotsSplashUi/data/batchexecute"
+_TRACKING_QUERY_KEYS = frozenset(
+    {"oc", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref", "fbclid", "gclid"}
+)
+
+
+def get_min_body_chars(default: int = DEFAULT_MIN_BODY_EXCERPT_CHARS) -> int:
+    """Read minimum body excerpt length from ``DIGEST_MIN_BODY_CHARS`` env var."""
+    raw = os.environ.get("DIGEST_MIN_BODY_CHARS", "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return default
 
 
 @dataclass(frozen=True)
@@ -131,70 +158,155 @@ def build_google_news_rss_url(query: str, lang: str = "ja") -> str:
     return f"{GOOGLE_NEWS_RSS_BASE}?q={encoded}&hl=ja&gl=JP&ceid=JP:ja"
 
 
-# Default Design Doc v3 Google News RSS queries across the 4 core categories.
+# Default Design Doc v4 Google News RSS queries across the 4 core categories.
+# Higher per-query limits ensure we still reach DEFAULT_MAX_ARTICLES (28) after
+# dropping unfetchable / headline-only items and deduplicating overlapping stories.
 DEFAULT_GOOGLE_NEWS_QUERIES: tuple[GoogleNewsQuery, ...] = (
     GoogleNewsQuery(
         category=CATEGORY_PHYSICS,
         query='("theoretical physics" OR "quantum gravity" OR "particle physics" OR "theory of everything") when:7d',
         lang="en",
         label="Physics (EN)",
-        max_items=10,
+        max_items=14,
     ),
     GoogleNewsQuery(
         category=CATEGORY_PHYSICS,
         query="(理論物理学 OR 量子重力 OR 素粒子物理学 OR 万物の理論) when:7d",
         lang="ja",
         label="Physics (JP)",
-        max_items=10,
+        max_items=14,
     ),
     GoogleNewsQuery(
         category=CATEGORY_MAKER,
         query='("ZMK" OR "split keyboard" OR "mechanical keyboard" firmware OR "DIY hardware") when:14d',
         lang="en",
         label="Maker Keyboards (EN)",
-        max_items=8,
+        max_items=12,
     ),
     GoogleNewsQuery(
         category=CATEGORY_MAKER,
         query='("ESP32-S3" OR "ESP-IDF" OR "e-paper" OR "e-ink" ESP32) when:14d',
         lang="en",
         label="Maker ESP32 & E-Paper (EN)",
-        max_items=8,
+        max_items=12,
     ),
     GoogleNewsQuery(
         category=CATEGORY_MAKER,
         query="(ZMK OR 分割キーボード OR 自作キーボード) when:14d",
         lang="ja",
         label="Maker Keyboards (JP)",
-        max_items=8,
+        max_items=12,
     ),
     GoogleNewsQuery(
         category=CATEGORY_MAKER,
         query="(ESP32-S3 OR ESP-IDF OR 電子ペーパー OR ESP32 電子工作) when:14d",
         lang="ja",
         label="Maker ESP32 & E-Paper (JP)",
-        max_items=8,
+        max_items=12,
     ),
     GoogleNewsQuery(
         category=CATEGORY_YOKOHAMA,
         query="(横浜 観光 OR 横浜 イベント OR みなとみらい イベント) when:7d",
         lang="ja",
         label="Yokohama (JP)",
-        max_items=12,
+        max_items=16,
     ),
     GoogleNewsQuery(
         category=CATEGORY_AI_GOOGLE,
         query='("Google Gemini" OR "Google Antigravity" OR "Gemini API") when:7d',
         lang="en",
         label="Google AI (EN)",
-        max_items=10,
+        max_items=14,
     ),
     GoogleNewsQuery(
         category=CATEGORY_AI_GOOGLE,
         query="(Google Gemini OR Google Antigravity OR Gemini 最新) when:7d",
         lang="ja",
         label="Google AI (JP)",
+        max_items=14,
+    ),
+)
+
+
+@dataclass(frozen=True)
+class DirectRSSFeed:
+    """Configuration for a direct RSS/Atom feed with real publisher article URLs."""
+
+    category: str
+    url: str
+    source_name: str
+    lang: str = "ja"
+    channel: str = CHANNEL_NEWS
+    max_items: int = 6
+    extra_tags: tuple[str, ...] = field(default_factory=tuple)
+
+
+# Live-verified direct RSS/Atom feeds (HTTP 200 + readable body excerpts >= 300 chars)
+# serving as supplemental candidates alongside cross-media Google News RSS search.
+DEFAULT_DIRECT_RSS_FEEDS: tuple[DirectRSSFeed, ...] = (
+    DirectRSSFeed(
+        category=CATEGORY_PHYSICS,
+        url="https://www.quantamagazine.org/feed/",
+        source_name="Quanta Magazine",
+        lang="en",
+        max_items=5,
+        extra_tags=("physics",),
+    ),
+    DirectRSSFeed(
+        category=CATEGORY_MAKER,
+        url="https://hackaday.com/blog/feed/",
+        source_name="Hackaday",
+        lang="en",
+        max_items=5,
+        extra_tags=("maker",),
+    ),
+    DirectRSSFeed(
+        category=CATEGORY_MAKER,
+        url="https://developer.espressif.com/blog/index.xml",
+        source_name="Espressif Blog",
+        lang="en",
+        max_items=5,
+        extra_tags=("esp32",),
+    ),
+    DirectRSSFeed(
+        category=CATEGORY_MAKER,
+        url="https://zenn.dev/topics/zmk/feed",
+        source_name="Zenn (ZMK)",
+        lang="ja",
+        max_items=5,
+        extra_tags=("zmk",),
+    ),
+    DirectRSSFeed(
+        category=CATEGORY_MAKER,
+        url="https://zenn.dev/topics/esp32/feed",
+        source_name="Zenn (ESP32)",
+        lang="ja",
+        max_items=5,
+        extra_tags=("esp32",),
+    ),
+    DirectRSSFeed(
+        category=CATEGORY_YOKOHAMA,
+        url="https://www.hamakei.com/rss.xml",
+        source_name="ヨコハマ経済新聞",
+        lang="ja",
         max_items=10,
+        extra_tags=("yokohama",),
+    ),
+    DirectRSSFeed(
+        category=CATEGORY_AI_GOOGLE,
+        url="https://blog.google/technology/ai/rss/",
+        source_name="Google AI Blog",
+        lang="en",
+        max_items=6,
+        extra_tags=("google-ai",),
+    ),
+    DirectRSSFeed(
+        category=CATEGORY_AI_GOOGLE,
+        url="https://zenn.dev/topics/gemini/feed",
+        source_name="Zenn (Gemini)",
+        lang="ja",
+        max_items=6,
+        extra_tags=("gemini",),
     ),
 )
 
@@ -413,24 +525,132 @@ def parse_feed_xml(
     return items
 
 
-def deduplicate_items(items: Sequence[RawItem]) -> list[RawItem]:
-    """Deduplicate items by URL and normalized title while preserving order."""
-    seen_urls: set[str] = set()
-    seen_titles: set[str] = set()
+def _normalize_url_for_dedup(url: str) -> str:
+    """Normalize a URL by stripping fragments and common tracking query parameters."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        if not parsed.scheme or not parsed.netloc:
+            return raw
+        qs = [
+            (k, v)
+            for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+            if k.lower() not in _TRACKING_QUERY_KEYS
+        ]
+        qs.sort()
+        clean_path = parsed.path.rstrip("/") or "/"
+        return urllib.parse.urlunparse(
+            (parsed.scheme.lower(), parsed.netloc.lower(), clean_path, "", urllib.parse.urlencode(qs), "")
+        )
+    except Exception:  # noqa: BLE001 - fall back to raw string
+        return raw
+
+
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+_NUMBER_RE = re.compile(r"\d+")
+
+
+def _extract_title_features(title: str) -> set[str]:
+    """Extract language-aware similarity features: words for EN/ASCII, char 2-grams for CJK."""
+    lower = (title or "").lower()
+    features: set[str] = set()
+    for tok in _ASCII_TOKEN_RE.findall(lower):
+        if not tok.isdigit():
+            features.add(f"w:{tok}")
+    cjk_chars = "".join(_CJK_RE.findall(lower))
+    if len(cjk_chars) >= 2:
+        for i in range(len(cjk_chars) - 1):
+            features.add(f"b:{cjk_chars[i : i + 2]}")
+    elif cjk_chars:
+        features.add(f"b:{cjk_chars}")
+    if not features:
+        compact = _TITLE_DEDUP_RE.sub("", lower).strip()
+        if compact:
+            features.add(f"raw:{compact}")
+    return features
+
+
+def title_similarity(title_a: str, title_b: str) -> float:
+    """Compute similarity score [0.0, 1.0] between two headlines (supports EN & JP)."""
+    norm_a = _normalize_title_for_dedup(title_a)
+    norm_b = _normalize_title_for_dedup(title_b)
+    if not norm_a or not norm_b:
+        return 0.0
+    if norm_a == norm_b:
+        return 1.0
+    # Avoid collapsing distinct numbered items (e.g. "Paper 1" vs "Paper 2", "Part 3" vs "Part 4")
+    # whose text is otherwise identical except for digits.
+    nums_a = _NUMBER_RE.findall(norm_a)
+    nums_b = _NUMBER_RE.findall(norm_b)
+    if nums_a != nums_b:
+        stripped_a = _NUMBER_RE.sub("", norm_a)
+        stripped_b = _NUMBER_RE.sub("", norm_b)
+        if stripped_a == stripped_b:
+            return 0.0
+    shorter, longer = (norm_a, norm_b) if len(norm_a) <= len(norm_b) else (norm_b, norm_a)
+    if len(shorter) >= 14 and shorter in longer:
+        return 0.9
+    feats_a = _extract_title_features(title_a)
+    feats_b = _extract_title_features(title_b)
+    if not feats_a or not feats_b:
+        return 0.0
+    union = len(feats_a | feats_b)
+    return len(feats_a & feats_b) / union if union else 0.0
+
+
+def _item_richness_key(item: RawItem) -> tuple[int, int]:
+    """Score an item so duplicate collisions keep the richest body-backed source."""
+    excerpt_len = len((item.body_excerpt or "").strip())
+    is_direct = 0 if "news.google.com" in (item.url or "").lower() else 1
+    return (excerpt_len, is_direct)
+
+
+def deduplicate_items(
+    items: Sequence[RawItem],
+    title_sim_threshold: float = DEFAULT_TITLE_SIM_THRESHOLD,
+) -> list[RawItem]:
+    """Deduplicate items by normalized URL and EN/JP title similarity.
+
+    When two items match as duplicates, keeps the one with the longest
+    ``body_excerpt`` (tie-breaking on longer ``summary`` and direct publisher URL).
+    Preserves the slot position of the first-seen item in the cluster.
+    """
+    url_to_idx: dict[str, int] = {}
+    title_to_idx: dict[str, int] = {}
     unique: list[RawItem] = []
 
     for item in items:
-        url_key = (item.url or item.external_id).strip()
+        url_key = _normalize_url_for_dedup(item.url or item.external_id)
         title_key = _normalize_title_for_dedup(item.title)
-        if url_key and url_key in seen_urls:
+
+        dup_idx: int | None = None
+        if url_key and url_key in url_to_idx:
+            dup_idx = url_to_idx[url_key]
+        elif title_key and title_key in title_to_idx:
+            dup_idx = title_to_idx[title_key]
+        elif title_sim_threshold < 1.0 and item.title:
+            for existing_idx, existing in enumerate(unique):
+                if title_similarity(item.title, existing.title) >= title_sim_threshold:
+                    dup_idx = existing_idx
+                    break
+
+        if dup_idx is not None:
+            if _item_richness_key(item) > _item_richness_key(unique[dup_idx]):
+                unique[dup_idx] = item
+                if url_key:
+                    url_to_idx[url_key] = dup_idx
+                if title_key:
+                    title_to_idx[title_key] = dup_idx
             continue
-        if title_key and title_key in seen_titles:
-            continue
-        if url_key:
-            seen_urls.add(url_key)
-        if title_key:
-            seen_titles.add(title_key)
+
+        new_idx = len(unique)
         unique.append(item)
+        if url_key:
+            url_to_idx[url_key] = new_idx
+        if title_key:
+            title_to_idx[title_key] = new_idx
 
     return unique
 
@@ -537,51 +757,210 @@ def _is_google_news_shell(url: str, extracted: str, raw_html: str) -> bool:
     return False
 
 
-def fetch_article_excerpt(
+def _extract_google_news_article_id(url: str) -> str | None:
+    """Return the Google News article token from ``news.google.com/.../articles/<id>``."""
+    raw = (url or "").strip()
+    if "news.google.com" not in raw.lower():
+        return None
+    try:
+        parts = [p for p in urllib.parse.urlparse(raw).path.split("/") if p]
+        if "articles" in parts:
+            idx = parts.index("articles")
+            if idx + 1 < len(parts):
+                return parts[idx + 1]
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def decode_google_news_url(
+    url: str,
+    timeout_seconds: float = DEFAULT_EXCERPT_TIMEOUT_SECONDS,
+    user_agent: str = DEFAULT_BROWSER_USER_AGENT,
+) -> str | None:
+    """Decode an opaque Google News RSS article URL to the publisher URL via stdlib HTTP.
+
+    Uses Google News's ``data-n-a-sg`` / ``data-n-a-ts`` parameters and the
+    ``batchexecute`` ``Fbv4je`` RPC. Strictly bounded timeout; returns ``None``
+    on any error or when the response does not yield an external publisher URL.
+    """
+    article_id = _extract_google_news_article_id(url)
+    if not article_id:
+        return None
+    article_page_url = f"https://news.google.com/rss/articles/{article_id}"
+    try:
+        req = urllib.request.Request(
+            article_page_url,
+            headers={
+                "User-Agent": user_agent,
+                "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            page_html = resp.read(1_500_000).decode("utf-8", errors="replace")
+        m_sg = _GNEWS_SG_RE.search(page_html)
+        m_ts = _GNEWS_TS_RE.search(page_html)
+        if not m_sg or not m_ts:
+            return None
+
+        payload = [
+            [
+                [
+                    "Fbv4je",
+                    json.dumps(
+                        [
+                            "garturlreq",
+                            [
+                                ["X", "X", ["X", "X"], None, None, 1, 1, "US:en", None, 1, None, None, None, None, None, 0, 1],
+                                "X",
+                                "X",
+                                1,
+                                [1, 1, 1],
+                                1,
+                                1,
+                                None,
+                                0,
+                                0,
+                                None,
+                                0,
+                            ],
+                            article_id,
+                            int(m_ts.group(1)),
+                            m_sg.group(1),
+                        ]
+                    ),
+                    None,
+                    "generic",
+                ]
+            ]
+        ]
+        body = urllib.parse.urlencode({"f.req": json.dumps(payload)}).encode("utf-8")
+        breq = urllib.request.Request(
+            GOOGLE_NEWS_BATCHEXECUTE_URL,
+            data=body,
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+                "User-Agent": user_agent,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(breq, timeout=timeout_seconds) as bresp:
+            resp_text = bresp.read(100_000).decode("utf-8", errors="replace")
+        for line in resp_text.splitlines():
+            if "wrb.fr" in line:
+                outer = json.loads(line)
+                inner = json.loads(outer[0][2])
+                if isinstance(inner, list) and len(inner) >= 2 and isinstance(inner[1], str):
+                    candidate = inner[1].strip()
+                    if (
+                        (candidate.startswith("http://") or candidate.startswith("https://"))
+                        and "news.google.com" not in candidate.lower()
+                    ):
+                        return candidate
+    except Exception as exc:  # noqa: BLE001 - best-effort redirect decoding
+        logger.debug("Google News URL decode failed for %s: %s", url, exc)
+    return None
+
+
+def fetch_article_excerpt_with_url(
     url: str,
     timeout_seconds: float = DEFAULT_EXCERPT_TIMEOUT_SECONDS,
     max_chars: int = DEFAULT_EXCERPT_MAX_CHARS,
     max_bytes: int = DEFAULT_EXCERPT_MAX_BYTES,
-    user_agent: str = "epaper-news-reader-batch/2.0",
+    user_agent: str = DEFAULT_BROWSER_USER_AGENT,
     fetcher_fn: Callable[[str], bytes] | None = None,
-) -> str:
-    """Best-effort fetch & extract plain-text article excerpt; returns ``""`` on any error."""
+    decode_google_news: bool = True,
+) -> tuple[str, str]:
+    """Fetch & extract plain-text article excerpt, returning ``(excerpt, resolved_url)``."""
     clean_url = (url or "").strip()
     if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
-        return ""
+        return "", clean_url
+
+    target_url = clean_url
+    if fetcher_fn is None and decode_google_news and _extract_google_news_article_id(clean_url):
+        decoded = decode_google_news_url(
+            clean_url,
+            timeout_seconds=timeout_seconds,
+            user_agent=user_agent,
+        )
+        if not decoded:
+            logger.debug("Could not decode Google News link: %s", clean_url)
+            return "", clean_url
+        target_url = decoded
 
     content_type = "text/html; charset=utf-8"
-    final_url = clean_url
+    final_url = target_url
     try:
         if fetcher_fn is not None:
-            raw_bytes = fetcher_fn(clean_url)[:max_bytes]
+            raw_bytes = fetcher_fn(target_url)[:max_bytes]
         else:
             req = urllib.request.Request(
-                clean_url,
+                target_url,
                 headers={
                     "User-Agent": user_agent,
                     "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
                 },
             )
             with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-                final_url = resp.geturl() or clean_url
+                final_url = resp.geturl() or target_url
                 content_type = resp.headers.get("Content-Type", "") or ""
                 if content_type and "html" not in content_type.lower() and "text/plain" not in content_type.lower():
-                    return ""
+                    return "", final_url
                 raw_bytes = resp.read(max_bytes)
     except Exception as exc:  # noqa: BLE001 - graceful fallback on paywall/403/timeout/redirect
-        logger.debug("Skipping article excerpt for %s: %s", clean_url, exc)
-        return ""
+        logger.debug("Skipping article excerpt for %s: %s", target_url, exc)
+        return "", target_url
 
     if not raw_bytes:
-        return ""
+        return "", final_url
     html_text = _decode_html_bytes(raw_bytes, content_type)
     extracted = extract_article_text(html_text, max_chars=max_chars)
     if _is_google_news_shell(final_url, extracted, html_text):
-        return ""
+        return "", final_url
     if len(extracted) < 80:
-        return ""
-    return extracted
+        return "", final_url
+    return extracted, final_url
+
+
+def fetch_article_excerpt(
+    url: str,
+    timeout_seconds: float = DEFAULT_EXCERPT_TIMEOUT_SECONDS,
+    max_chars: int = DEFAULT_EXCERPT_MAX_CHARS,
+    max_bytes: int = DEFAULT_EXCERPT_MAX_BYTES,
+    user_agent: str = DEFAULT_BROWSER_USER_AGENT,
+    fetcher_fn: Callable[[str], bytes] | None = None,
+) -> str:
+    """Best-effort fetch & extract plain-text article excerpt; returns ``""`` on any error."""
+    excerpt, _ = fetch_article_excerpt_with_url(
+        url=url,
+        timeout_seconds=timeout_seconds,
+        max_chars=max_chars,
+        max_bytes=max_bytes,
+        user_agent=user_agent,
+        fetcher_fn=fetcher_fn,
+    )
+    return excerpt
+
+
+def filter_items_by_min_body(
+    items: Sequence[RawItem],
+    min_body_chars: int = DEFAULT_MIN_BODY_EXCERPT_CHARS,
+) -> tuple[list[RawItem], int]:
+    """Drop items whose fetched ``body_excerpt`` is shorter than ``min_body_chars``.
+
+    Returns ``(kept_items, dropped_count)``. Setting ``min_body_chars <= 0`` disables
+    the gate (used by offline ``--dry-run`` fixture runs).
+    """
+    if min_body_chars <= 0:
+        return list(items), 0
+    kept: list[RawItem] = []
+    dropped = 0
+    for item in items:
+        if len((item.body_excerpt or "").strip()) >= min_body_chars:
+            kept.append(item)
+        else:
+            dropped += 1
+    return kept, dropped
 
 
 def enrich_items_with_excerpts(
@@ -599,13 +978,18 @@ def enrich_items_with_excerpts(
     def _enrich_one(item: RawItem) -> RawItem:
         if item.body_excerpt:
             return item
-        excerpt = fetch_article_excerpt(
+        excerpt, resolved_url = fetch_article_excerpt_with_url(
             item.url,
             timeout_seconds=timeout_seconds,
             max_chars=max_chars,
             fetcher_fn=fetcher_fn,
         )
-        return replace(item, body_excerpt=excerpt) if excerpt else item
+        updates: dict[str, str] = {}
+        if excerpt:
+            updates["body_excerpt"] = excerpt
+        if resolved_url and resolved_url != item.url and "news.google.com" not in resolved_url.lower():
+            updates["url"] = resolved_url
+        return replace(item, **updates) if updates else item
 
     if workers == 1:
         return [_enrich_one(item) for item in items]
@@ -628,6 +1012,7 @@ def select_balanced_items(
     max_items: int = DEFAULT_MAX_ARTICLES,
     category_order: Sequence[str] = ALL_CATEGORIES,
     category_quotas: dict[str, int] | None = None,
+    hard_cap: int = 50,
 ) -> list[RawItem]:
     """Deduplicate and select a category-balanced list of up to ``max_items`` articles.
 
@@ -636,9 +1021,9 @@ def select_balanced_items(
     yokohama: 6, ai_google: 6`` when ``max_items >= 24``), each category first
     draws up to its target quota (reserving dynamic ``watch`` slots if present),
     and any remaining capacity is backfilled round-robin so the daily digest
-    reaches ``max_items`` (hard-capped at the schema limit of 50).
+    reaches ``max_items`` (hard-capped at ``hard_cap``, default schema limit 50).
     """
-    capped_max = min(max_items, 50)
+    capped_max = min(max_items, hard_cap)
     if capped_max <= 0:
         return []
 
@@ -784,7 +1169,70 @@ class GoogleNewsRSSSource(ChannelSource):
                     exc,
                 )
 
-        return select_balanced_items(collected, max_items=max_items)
+        return select_balanced_items(collected, max_items=max_items, hard_cap=max(50, max_items))
+
+
+class DirectRSSSource(ChannelSource):
+    """Supplemental direct RSS/Atom feed fetcher yielding real publisher article URLs."""
+
+    def __init__(
+        self,
+        feeds: Sequence[DirectRSSFeed] = DEFAULT_DIRECT_RSS_FEEDS,
+        channel: str = CHANNEL_NEWS,
+        timeout_seconds: float = 12.0,
+        user_agent: str = DEFAULT_BROWSER_USER_AGENT,
+        fetcher_fn: Callable[[str], bytes] | None = None,
+    ) -> None:
+        self.feeds = list(feeds)
+        self.channel = channel
+        self.timeout_seconds = timeout_seconds
+        self.user_agent = user_agent
+        self._fetcher_fn = fetcher_fn
+
+    def _download(self, url: str) -> bytes:
+        if self._fetcher_fn is not None:
+            return self._fetcher_fn(url)
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": self.user_agent,
+                "Accept": "application/rss+xml,application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.1",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+            return resp.read()
+
+    def fetch(self, topics: Sequence[str] = (), max_items: int = DEFAULT_MAX_ARTICLES) -> list[RawItem]:
+        collected: list[RawItem] = []
+        for feed in self.feeds:
+            try:
+                xml_bytes = self._download(feed.url)
+                parsed = parse_feed_xml(
+                    xml_bytes=xml_bytes,
+                    source_name=feed.source_name,
+                    channel=feed.channel or self.channel,
+                    category=feed.category,
+                    max_items=feed.max_items,
+                    language=feed.lang,
+                    extra_tags=feed.extra_tags,
+                )
+                collected.extend(parsed)
+                logger.info(
+                    "Fetched %d direct RSS items for category=%s (%s)",
+                    len(parsed),
+                    feed.category,
+                    feed.source_name,
+                )
+            except Exception as exc:  # noqa: BLE001 - isolate per-feed failures
+                logger.warning(
+                    "Failed to fetch direct RSS [%s] (%s): %s",
+                    feed.category,
+                    feed.url,
+                    exc,
+                )
+        if topics:
+            collected = prioritize_by_topics(collected, topics)
+        return select_balanced_items(collected, max_items=max_items, hard_cap=max(50, max_items))
 
 
 @dataclass(frozen=True)

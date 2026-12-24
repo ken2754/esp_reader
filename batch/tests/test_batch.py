@@ -28,8 +28,10 @@ from src.fetcher import (  # noqa: E402
     CATEGORY_YOKOHAMA,
     CHANNEL_NEWS,
     DEFAULT_CATEGORY_QUOTAS,
+    DEFAULT_DIRECT_RSS_FEEDS,
     DEFAULT_GOOGLE_NEWS_QUERIES,
     DEFAULT_MAX_ARTICLES,
+    MIN_BODY_EXCERPT_CHARS,
     GoogleNewsQuery,
     GoogleNewsRSSSource,
     LocalFeedFileSource,
@@ -42,12 +44,19 @@ from src.fetcher import (  # noqa: E402
     enrich_items_with_excerpts,
     extract_article_text,
     fetch_article_excerpt,
+    filter_items_by_min_body,
     parse_feed_xml,
     select_balanced_items,
+    title_similarity,
 )
 from src.gcs_store import GCSStore, LocalDirectoryStore, StorageConflictError  # noqa: E402
 from src.main import main as cli_main, run_batch  # noqa: E402
-from src.summarizer import GeminiSummarizer, HeuristicSummarizer, build_digest_document  # noqa: E402
+from src.summarizer import (  # noqa: E402
+    GeminiSummarizer,
+    HeuristicSummarizer,
+    build_digest_document,
+    deduplicate_candidates,
+)
 from src.topics import TopicLoopConfig, get_active_topic_slugs, update_topics_watch  # noqa: E402
 
 
@@ -833,6 +842,198 @@ class TestCommuteVolumeUpgrades(unittest.TestCase):
         _validate_against_schema("digest_latest.schema.json", digest_doc.data)
         titles = [a["title"] for a in digest_doc.data["articles"]]
         self.assertTrue(any(t.startswith("[JP] ") for t in titles))
+
+
+class TestV4QualityGatesAndDedup(unittest.TestCase):
+    def test_default_direct_feeds_cover_all_core_categories(self) -> None:
+        cats = {f.category for f in DEFAULT_DIRECT_RSS_FEEDS}
+        self.assertEqual(cats, {CATEGORY_PHYSICS, CATEGORY_MAKER, CATEGORY_YOKOHAMA, CATEGORY_AI_GOOGLE})
+        self.assertEqual(MIN_BODY_EXCERPT_CHARS, 300)
+
+    def test_filter_items_by_min_body_drops_unfetchable_and_short_items(self) -> None:
+        long_body = "A" * 350
+        short_body = "B" * 120
+        items = [
+            RawItem("1", "S1", CHANNEL_NEWS, "Empty body item", "head", "https://example.com/1", "2026-12-24T01:00:00Z", CATEGORY_PHYSICS, body_excerpt=""),
+            RawItem("2", "S2", CHANNEL_NEWS, "Short body item", "head", "https://example.com/2", "2026-12-24T01:00:00Z", CATEGORY_PHYSICS, body_excerpt=short_body),
+            RawItem("3", "S3", CHANNEL_NEWS, "Rich body item", "head", "https://example.com/3", "2026-12-24T01:00:00Z", CATEGORY_PHYSICS, body_excerpt=long_body),
+        ]
+        kept, dropped = filter_items_by_min_body(items, min_body_chars=300)
+        self.assertEqual(dropped, 2)
+        self.assertEqual([i.external_id for i in kept], ["3"])
+
+        # Disabled when min_body_chars <= 0 (used in offline --dry-run)
+        kept_all, dropped_zero = filter_items_by_min_body(items, min_body_chars=0)
+        self.assertEqual(len(kept_all), 3)
+        self.assertEqual(dropped_zero, 0)
+
+    def test_deterministic_similarity_dedup_en_and_jp_keeps_richest_excerpt(self) -> None:
+        items = [
+            RawItem(
+                "en-thin",
+                "Outlet A",
+                CHANNEL_NEWS,
+                "Google launches Gemini Helium AI model today",
+                "short",
+                "https://news.google.com/rss/articles/abc?oc=5",
+                "2026-12-24T01:00:00Z",
+                CATEGORY_AI_GOOGLE,
+                language="en",
+                body_excerpt="thin " * 20,
+            ),
+            RawItem(
+                "en-rich",
+                "Outlet B",
+                CHANNEL_NEWS,
+                "Google launches new Gemini Helium AI model",
+                "rich",
+                "https://example.com/gemini-helium?utm_source=rss",
+                "2026-12-24T02:00:00Z",
+                CATEGORY_AI_GOOGLE,
+                language="en",
+                body_excerpt="detailed factual coverage " * 40,
+            ),
+            RawItem(
+                "jp-thin",
+                "JP A",
+                CHANNEL_NEWS,
+                "横浜みなとみらいで冬イルミネーションイベント開催",
+                "jp short",
+                "https://example.jp/yokohama-1",
+                "2026-12-24T01:00:00Z",
+                CATEGORY_YOKOHAMA,
+                language="ja",
+                body_excerpt="短い本文" * 10,
+            ),
+            RawItem(
+                "jp-rich",
+                "JP B",
+                CHANNEL_NEWS,
+                "横浜・みなとみらいで冬のイルミネーションイベントが開催",
+                "jp rich",
+                "https://example.jp/yokohama-2",
+                "2026-12-24T02:00:00Z",
+                CATEGORY_YOKOHAMA,
+                language="ja",
+                body_excerpt="みなとみらい各施設で開催される詳細なイベント情報。" * 30,
+            ),
+            RawItem(
+                "distinct",
+                "Hackaday",
+                CHANNEL_NEWS,
+                "Custom Split Keyboard Powered by ZMK and ESP32-S3",
+                "distinct maker build",
+                "https://hackaday.com/2026/12/split-zmk/",
+                "2026-12-24T03:00:00Z",
+                CATEGORY_MAKER,
+                language="en",
+                body_excerpt="Maker build log " * 40,
+            ),
+        ]
+        self.assertGreaterEqual(title_similarity(items[0].title, items[1].title), 0.45)
+        self.assertGreaterEqual(title_similarity(items[2].title, items[3].title), 0.45)
+
+        deduped = deduplicate_items(items)
+        self.assertEqual([it.external_id for it in deduped], ["en-rich", "jp-rich", "distinct"])
+
+    def test_llm_deduplicate_candidates_cross_language_and_fallback(self) -> None:
+        candidates = [
+            RawItem(
+                "en",
+                "Google AI Blog",
+                CHANNEL_NEWS,
+                "Google announces Gemini Helium model",
+                "Official EN post",
+                "https://blog.google/gemini-helium",
+                "2026-12-24T01:00:00Z",
+                CATEGORY_AI_GOOGLE,
+                language="en",
+                body_excerpt="Official technical details about Gemini Helium. " * 20,
+            ),
+            RawItem(
+                "jp",
+                "JP Tech News",
+                CHANNEL_NEWS,
+                "米グーグルが新AIモデルを発表、推論性能を強化",
+                "JP coverage of same event",
+                "https://example.jp/news/gemini-helium",
+                "2026-12-24T02:00:00Z",
+                CATEGORY_AI_GOOGLE,
+                language="ja",
+                body_excerpt="新モデル発表の概要。" * 15,
+            ),
+            RawItem(
+                "maker",
+                "Hackaday",
+                CHANNEL_NEWS,
+                "Low-Power ESP32-S3 E-Paper News Reader Build",
+                "Distinct DIY article",
+                "https://hackaday.com/epaper",
+                "2026-12-24T03:00:00Z",
+                CATEGORY_MAKER,
+                language="en",
+                body_excerpt="Deep sleep power measurements on ESP32-S3. " * 20,
+            ),
+        ]
+
+        # 1. Mock structured JSON response keeping indices [0, 2] (drops cross-language dupe 1)
+        mock_client = MagicMock()
+        mock_client.interactions.create.return_value = SimpleNamespace(
+            output_text=json.dumps(
+                {
+                    "keep_indices": [0, 2, 99, 0],  # includes out-of-bounds & duplicate to verify sanitization
+                    "merged_notes": ["Merged EN/JP Gemini Helium coverage"],
+                }
+            )
+        )
+        summarizer = GeminiSummarizer(model="gemini-4-hydrogen", client=mock_client)
+        kept = deduplicate_candidates(candidates, summarizer=summarizer)
+        self.assertEqual([it.external_id for it in kept], ["en", "maker"])
+
+        prompt = mock_client.interactions.create.call_args.kwargs["input"]
+        self.assertIn("cross-language duplicates", prompt)
+        self.assertIn("Google announces Gemini Helium model", prompt)
+        self.assertIn("米グーグルが新AIモデルを発表", prompt)
+
+        # 2. Fallback gracefully on LLM error
+        err_client = MagicMock()
+        err_client.interactions.create.side_effect = RuntimeError("429 quota")
+        err_summarizer = GeminiSummarizer(model="gemini-4-hydrogen", client=err_client)
+        fallback_kept = deduplicate_candidates(candidates, summarizer=err_summarizer)
+        self.assertEqual(len(fallback_kept), 3)
+
+        # 3. Non-Gemini summarizer passes through unchanged
+        self.assertEqual(len(deduplicate_candidates(candidates, summarizer=HeuristicSummarizer())), 3)
+
+    def test_run_batch_drops_unfetchable_items_when_min_body_chars_enforced(self) -> None:
+        client = FakeGCSClient()
+        store = GCSStore(bucket_name="gate-bucket", client=client)
+
+        class StaticSource:
+            channel = CHANNEL_NEWS
+
+            def fetch(self, topics=(), max_items=DEFAULT_MAX_ARTICLES):
+                return [
+                    RawItem("good", "Quanta", CHANNEL_NEWS, "Valid Physics Discovery", "s", "https://example.com/good", "2026-12-24T01:00:00Z", CATEGORY_PHYSICS, body_excerpt="Detailed science report. " * 25),
+                    RawItem("bad", "Paywall", CHANNEL_NEWS, "Headline Only Paywalled Item", "s", "https://example.com/bad", "2026-12-24T02:00:00Z", CATEGORY_PHYSICS, body_excerpt=""),
+                ]
+
+        summary = run_batch(
+            store=store,
+            registry=SourceRegistry([StaticSource()]),  # type: ignore[list-item]
+            summarizer=HeuristicSummarizer(),
+            edition="2026-12-24-morning",
+            max_articles=28,
+            now_iso="2026-12-24T05:00:00Z",
+            enrich_excerpts=True,
+            summary_workers=1,
+            min_body_chars=300,
+        )
+        self.assertEqual(summary["articles_count"], 1)
+        self.assertEqual(summary["dropped_unfetchable"], 1)
+        digest_doc = store.read_json("digest_latest.json")
+        assert digest_doc is not None
+        self.assertEqual(digest_doc.data["articles"][0]["title"], "Valid Physics Discovery")
 
 
 if __name__ == "__main__":

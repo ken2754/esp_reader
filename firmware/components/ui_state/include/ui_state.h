@@ -13,16 +13,19 @@
 extern "C" {
 #endif
 
+#define UI_MAX_CATEGORIES 8u /**< 5 known categories + fallback "other" (+ headroom) */
+
 typedef enum {
-    UI_SCREEN_LIST   = 0, /**< Fast triage article list */
-    UI_SCREEN_READER = 1  /**< Paginated article reader */
+    UI_SCREEN_CATEGORIES = 0, /**< Top-level category list (default initial screen) */
+    UI_SCREEN_LIST       = 1, /**< Articles within selected category (row 0 is "..") */
+    UI_SCREEN_READER     = 2  /**< Paginated article reader */
 } ui_screen_t;
 
 typedef enum {
     UI_EV_NONE = 0,
-    UI_EV_NEXT,          /**< Next item (List) or next page (Reader) */
-    UI_EV_PREV,          /**< Previous item (List) or previous page (Reader) */
-    UI_EV_SELECT,        /**< Open selected article in Reader */
+    UI_EV_NEXT,          /**< Next category (Categories), row (List), or page (Reader) */
+    UI_EV_PREV,          /**< Previous category (Categories), row (List), or page (Reader) */
+    UI_EV_SELECT,        /**< Enter category (Categories), or ".." back / open article (List) */
     UI_EV_BACK,          /**< Return from Reader to List */
     UI_EV_STAR,          /**< Toggle Star with immediate partial/region EPD feedback */
     UI_EV_TOGGLE_ORIENT, /**< Toggle Portrait <-> Landscape (invalidates layout cache) */
@@ -43,9 +46,20 @@ typedef struct {
 } ui_power_status_t;
 
 typedef struct {
+    const char *key;      /**< Canonical key ("physics", "maker", "yokohama", "ai_google", "watch", "other") */
+    const char *label;    /**< Concise Japanese category label */
+    size_t article_count; /**< Number of articles belonging to this category (>= 1) */
+} ui_category_entry_t;
+
+typedef struct {
     ui_screen_t screen;
-    size_t selected_index;
+    size_t selected_category; /**< Cursor index into categories[0..category_count-1] */
+    size_t selected_list_row; /**< Cursor in UI_SCREEN_LIST: 0 = "..", 1..cat_count = articles */
+    size_t selected_index;    /**< Underlying digest->articles[] index for active article */
     size_t current_page;
+
+    ui_category_entry_t categories[UI_MAX_CATEGORIES];
+    size_t category_count;
 
     const digest_doc_t *digest;
     device_state_t *state;
@@ -57,7 +71,8 @@ typedef struct {
 } ui_ctx_t;
 
 /**
- * Initialize UI state machine and perform initial list render.
+ * Initialize UI state machine, build the category tree, and perform the
+ * initial render of UI_SCREEN_CATEGORIES.
  */
 bool ui_init(ui_ctx_t *ui,
              const digest_doc_t *digest,
@@ -65,6 +80,13 @@ bool ui_init(ui_ctx_t *ui,
              epd_hal_t *epd,
              font_renderer_t *font,
              layout_cache_t *layout_cache);
+
+/**
+ * Rebuild the category tree after digest_latest.json is reloaded (e.g. timer
+ * or manual Wi-Fi sync), clamp any stale indices safely, switch to
+ * UI_SCREEN_CATEGORIES, and perform a full EPD refresh. Preserves `ui->power`.
+ */
+bool ui_handle_digest_reloaded(ui_ctx_t *ui);
 
 /**
  * Update the cached battery/power indicator state stored in `ui->power`.
@@ -79,6 +101,17 @@ void ui_set_power_status(ui_ctx_t *ui, const ui_power_status_t *st);
  * Returns length written (excluding NUL), or 0 on invalid arguments.
  */
 size_t ui_format_power_status(const ui_power_status_t *st, char *out, size_t out_cap);
+
+/**
+ * Return the number of currently starred articles in category `cat_idx`.
+ */
+size_t ui_category_starred_count(const ui_ctx_t *ui, size_t cat_idx);
+
+/**
+ * Format a category row string (e.g. "[物理] 理論・量子・素粒子 (8) ★1").
+ * Returns length written (excluding NUL), or 0 on invalid arguments.
+ */
+size_t ui_format_category_row(const ui_ctx_t *ui, size_t cat_idx, char *out, size_t out_cap);
 
 /**
  * Compute the 8-pixel-aligned header power badge rectangle for the current
@@ -110,7 +143,8 @@ bool ui_render(ui_ctx_t *ui, epd_refresh_mode_t mode);
 
 /**
  * Compute the Star icon badge rectangle for partial/region refresh in the
- * current screen and orientation.
+ * current screen and orientation. Returns {0,0,0,0} on UI_SCREEN_CATEGORIES
+ * or row 0 ("..") of UI_SCREEN_LIST.
  */
 epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui);
 
