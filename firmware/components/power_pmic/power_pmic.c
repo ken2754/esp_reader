@@ -106,11 +106,11 @@ bool power_pmic_read(power_status_t *out)
         return false;
     }
 
-    /* Read 14-bit VBAT ADC (reg 0x34: [13:6], reg 0x35: [5:0]) */
+    /* Read 14-bit VBAT ADC (AXP2101 reg 0x34: [5:0]=bits[13:8], reg 0x35: [7:0]=bits[7:0]) */
     uint8_t vbuf[2] = { 0, 0 };
     uint16_t vbat_mv = 0;
     if (axp_read_regs(0x34, vbuf, sizeof(vbuf)) == ESP_OK) {
-        vbat_mv = (uint16_t)(((uint16_t)vbuf[0] << 6) | (uint16_t)(vbuf[1] & 0x3F));
+        vbat_mv = (uint16_t)(((uint16_t)(vbuf[0] & 0x3Fu) << 8) | (uint16_t)vbuf[1]);
     }
 
     /* Read fuel gauge percentage (reg 0xA4 bits [6:0]: 0..100%) */

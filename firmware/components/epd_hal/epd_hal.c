@@ -5,6 +5,7 @@
 #ifdef ESP_PLATFORM
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -12,6 +13,8 @@
 static const char *TAG = "epd_hal";
 static spi_device_handle_t s_spi_dev = NULL;
 static bool s_spi_initialized = false;
+/* Internal DMA bounce buffer so epd_hal_t.framebuffer can live in PSRAM. */
+DMA_ATTR static uint8_t s_dma_chunk[EPD_SPI_CHUNK_BYTES];
 
 /*
  * SSD1677 1bpp command subset (Waveshare 3.97" 800x480 e-Paper).
@@ -63,10 +66,11 @@ static bool epd_hw_write_data(const uint8_t *data, size_t len)
         if (chunk > EPD_SPI_CHUNK_BYTES) {
             chunk = EPD_SPI_CHUNK_BYTES;
         }
+        memcpy(s_dma_chunk, data + offset, chunk);
         spi_transaction_t t;
         memset(&t, 0, sizeof(t));
         t.length = chunk * 8u;
-        t.tx_buffer = data + offset;
+        t.tx_buffer = s_dma_chunk;
 
         gpio_set_level(EPD_PIN_DC, 1);
         gpio_set_level(EPD_PIN_CS, 0);

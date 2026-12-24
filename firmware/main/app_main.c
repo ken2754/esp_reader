@@ -13,6 +13,8 @@
 #include "wifi_sync.h"
 
 #ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
@@ -20,15 +22,19 @@
 #include "nvs_flash.h"
 
 static const char *TAG = "app_main";
+#define APP_EXT_RAM_BSS EXT_RAM_BSS_ATTR
+#else
+#define APP_EXT_RAM_BSS
 #endif
 
-/* Static allocation to keep FreeRTOS main task stack small */
-static epd_hal_t s_epd;
+/* Static allocation to keep FreeRTOS main task stack small; place large
+ * buffers in 8 MB Octal PSRAM on ESP32-S3 so internal DRAM stays free for Wi-Fi. */
+static APP_EXT_RAM_BSS epd_hal_t s_epd;
 static font_renderer_t s_font;
 static input_driver_t s_input;
-static layout_cache_t s_layout_cache;
-static digest_doc_t s_digest;
-static device_state_t s_state;
+static APP_EXT_RAM_BSS layout_cache_t s_layout_cache;
+static APP_EXT_RAM_BSS digest_doc_t s_digest;
+static APP_EXT_RAM_BSS device_state_t s_state;
 static ui_ctx_t s_ui;
 
 static ui_power_status_t read_ui_power_status(ui_power_mode_t mode)
@@ -120,7 +126,11 @@ void app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
-    ESP_LOGI(TAG, "Starting e-paper news reader (1bpp, SSD1677 800x480)");
+    ESP_LOGI(TAG,
+             "Starting e-paper news reader (1bpp, SSD1677 800x480) — internal=%u B (largest=%u B), total=%u B",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
 #endif
 
     input_driver_prepare_boot();
