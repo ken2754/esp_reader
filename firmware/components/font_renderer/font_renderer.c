@@ -233,13 +233,7 @@ bool font_get_glyph(const font_renderer_t *fr,
         return true;
     }
 
-    /*
-     * TODO(integrate-jp-fonts-bin):
-     *   On ESP32-S3, call esp_partition_mmap() on the 2MB `fonts` partition
-     *   (subtype 0x40, offset 0x310000) and pass the mapped pointer to
-     *   font_renderer_mount_epdf_buffer(). Below is the 1bpp placeholder
-     *   fallback used when no EPDF binary is mounted.
-     */
+    /* 1bpp placeholder fallback used when no EPDF binary is mounted. */
     memset(out, 0, sizeof(*out));
     const uint16_t h = fr->font_px[idx] ? fr->font_px[idx] : 16u;
     const uint16_t w = (codepoint < 0x80u) ? (uint16_t)(h / 2u) : h;

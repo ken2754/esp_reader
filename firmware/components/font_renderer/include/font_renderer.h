@@ -26,10 +26,6 @@ extern "C" {
  *     memory-mapped via esp_partition_mmap(..., ESP_PARTITION_MMAP_DATA, ...).
  *   - Little-endian, 4-byte aligned.
  *   - MVP 2 font sizes: "jp_16_reg" (scale 1) and "jp_24_reg" (scale 2).
- *
- * TODO(integrate-jp-fonts-bin):
- *   Generate or copy `jp_fonts.bin` (NotoSansCJK-Regular.ttc, EPDF v1) and flash it
- *   to the `fonts` partition via esptool_py_flash_to_partition(flash fonts ...).
  */
 typedef struct __attribute__((packed)) {
     char magic[4];       /* "EPDF" */
