@@ -107,9 +107,60 @@ static void test_reject_invalid_digest_and_images(void)
     digest_doc_free(&digest);
 }
 
+static void test_parse_large_commute_digest(void)
+{
+    const size_t cap = 512u * 1024u;
+    char *json = (char *)malloc(cap);
+    ASSERT_TRUE(json != NULL);
+
+    size_t pos = 0;
+    pos += (size_t)snprintf(json + pos, cap - pos,
+                            "{\"schema_version\":1,\"edition\":\"2026-12-24-morning\","
+                            "\"generated_at\":\"2026-12-24T04:30:00Z\",\"revision\":42,\"articles\":[");
+
+    const char *long_jp_para =
+        "本記事は通勤時間中にじっくり読める深掘り解説のテストデータです。"
+        "背景となる技術仕様、周辺環境の変化、今後の展望について多角的に整理しています。"
+        "電子ペーパー端末で1bppモノクロ表示した際にも段落構造が明確に伝わるよう構成されています。"
+        "さらに複数の視点からの分析と具体的な数値データを交えて詳細に検証します。";
+
+    const int n_articles = 30;
+    const int n_paras = 12;
+    for (int a = 0; a < n_articles; a++) {
+        if (a > 0) json[pos++] = ',';
+        pos += (size_t)snprintf(
+            json + pos, cap - pos,
+            "{\"id\":\"deep_%04d\",\"channel\":\"news\",\"category\":\"ai_google\","
+            "\"source\":\"Deep Test\",\"title\":\"深掘り記事タイトル %d\","
+            "\"lead\":\"リード文 %d\","
+            "\"url\":\"https://example.com/deep/%d\","
+            "\"tags\":[\"deep\",\"jp\"],\"edition\":\"2026-12-24-morning\",\"paragraphs\":[",
+            a, a, a, a);
+        for (int p = 0; p < n_paras; p++) {
+            if (p > 0) json[pos++] = ',';
+            pos += (size_t)snprintf(json + pos, cap - pos, "\"[%d-%d] %s\"", a, p, long_jp_para);
+        }
+        pos += (size_t)snprintf(json + pos, cap - pos, "]}");
+    }
+    pos += (size_t)snprintf(json + pos, cap - pos, "]}");
+    ASSERT_TRUE(pos > 150u * 1024u);
+
+    digest_doc_t digest;
+    digest_doc_init(&digest);
+    ASSERT_TRUE(storage_parse_digest_json(json, pos, &digest, NULL));
+    ASSERT_EQ(digest.article_count, n_articles);
+    ASSERT_EQ(digest.articles[n_articles - 1].paragraph_count, n_paras);
+    ASSERT_TRUE(digest.articles[0].paragraphs[0] != NULL);
+    ASSERT_TRUE(strlen(digest.articles[0].paragraphs[0]) > 400u);
+
+    digest_doc_free(&digest);
+    free(json);
+}
+
 void run_storage_tests(void)
 {
     RUN_TEST(test_parse_schema_examples_and_cache_invalidation);
     RUN_TEST(test_parse_article_category_and_omitted_default);
+    RUN_TEST(test_parse_large_commute_digest);
     RUN_TEST(test_reject_invalid_digest_and_images);
 }

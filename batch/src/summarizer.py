@@ -46,12 +46,13 @@ class GeminiArticleFields(BaseModel):
     )
     paragraphs: list[str] = Field(
         description=(
-            "2 to 5 clear, natural Japanese plain-text body paragraphs optimized for "
-            "1bpp e-paper reading (no HTML, no Markdown, no images)."
+            "10 to 14 substantial, well-structured Japanese plain-text long-read paragraphs "
+            "(each roughly 180-350 Japanese characters, ~2,500-4,000 characters total), "
+            "optimized for 1bpp e-paper reading (no HTML, no Markdown, no bullet markers, no images)."
         )
     )
     tags: list[str] = Field(
-        description="2 to 5 normalized lowercase ASCII slug tags matching ^[a-z0-9][a-z0-9_-]*$."
+        description="2 to 6 normalized lowercase ASCII slug tags matching ^[a-z0-9][a-z0-9_-]*$."
     )
     category: CategoryLiteral = Field(
         description="Article category: one of physics, maker, yokohama, ai_google, watch."
@@ -158,12 +159,18 @@ class HeuristicSummarizer(ArticleSummarizer):
         active_topics: Sequence[str] = (),
     ) -> dict[str, Any]:
         summary_text = item.summary.strip() or item.title.strip()
+        excerpt_text = (item.body_excerpt or "").strip()
         sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(summary_text) if s.strip()]
         lead = " ".join(sentences[:2]) if sentences else summary_text
-        paragraphs = sentences if sentences else [summary_text]
+        if excerpt_text:
+            paragraphs = [p.strip() for p in excerpt_text.split("\n\n") if p.strip()][:30]
+            if not paragraphs:
+                paragraphs = sentences if sentences else [summary_text]
+        else:
+            paragraphs = sentences if sentences else [summary_text]
         # Merge feed tags with any matching active watch topics
         candidate_tags = list(item.raw_tags)
-        haystack = f"{item.title} {summary_text}".lower()
+        haystack = f"{item.title} {summary_text} {excerpt_text}".lower()
         for topic in active_topics:
             if topic.lower() in haystack:
                 candidate_tags.append(topic)
@@ -211,20 +218,54 @@ class GeminiSummarizer(ArticleSummarizer):
         client = self._get_client()
         topics_hint = ", ".join(active_topics) if active_topics else "(none)"
         target_cat = item.category if item.category in VALID_CATEGORIES else CATEGORY_PHYSICS
+        has_excerpt = bool((item.body_excerpt or "").strip())
+        if has_excerpt:
+            source_body_block = (
+                "Fetched Article Body Excerpt (primary factual source):\n"
+                f"{item.body_excerpt.strip()}\n"
+            )
+            grounding_note = (
+                "- Use the fetched article body excerpt and snippet as the primary factual source.\n"
+            )
+        else:
+            source_body_block = (
+                "Fetched Article Body Excerpt: (unavailable due to redirect/paywall/fetch limit — "
+                "use headline & RSS snippet only for confirmed facts)\n"
+            )
+            grounding_note = (
+                "- Full article body was unavailable; state confirmed facts strictly from the headline/snippet, "
+                "and explicitly frame broader explanations as general background/context.\n"
+            )
+
         prompt = (
-            "You are an editor for a Japanese 3.97-inch 1bpp monochrome e-paper daily news reader.\n"
-            "Translate and summarize the following news item into clear, natural Japanese JSON.\n"
+            "You are a senior editor writing for a Japanese 3.97-inch 480x800 1bpp monochrome e-paper "
+            "offline daily news reader designed for a 1-hour one-way commute.\n"
+            "Write a substantial, well-structured, deeply informative Japanese long-read / deep-dive "
+            "article in JSON format.\n"
             "Rules:\n"
             "- ALL output text fields (title, lead, paragraphs) MUST be written in clear, natural Japanese, "
             "even when the source article is in English.\n"
-            "- Plain text only: NO HTML, NO Markdown, NO bullet markers, NO image references.\n"
-            "- Title: concise Japanese headline suitable for a narrow e-paper list row.\n"
-            "- Lead: 1-2 sentence Japanese summary capturing the key point.\n"
-            "- Paragraphs: 2 to 5 concise, readable Japanese paragraphs optimized for 1bpp e-paper reading.\n"
-            "- Preserve technical accuracy (physics terms, ZMK/ESP32 hardware names, Yokohama place names, "
-            "Google Gemini/Antigravity product names).\n"
+            "- Plain text only: NO HTML, NO Markdown, NO headings with '#', NO bullet markers, NO image references.\n"
+            "- Title: concise Japanese headline (<= 200 chars) suitable for a narrow e-paper list row.\n"
+            "- Lead: 1-2 sentence Japanese summary (<= 500 chars) capturing the core news point.\n"
+            "- Paragraphs: target 10 to 14 rich, well-paced Japanese paragraphs (schema allows up to 30; "
+            "each paragraph roughly 180-350 Japanese characters, ~2,500-4,000 Japanese characters total, "
+            "never exceeding 2000 chars per paragraph).\n"
+            "- Structure the long-read smoothly across those paragraphs covering:\n"
+            "  (1) core news & concrete facts reported by the source,\n"
+            "  (2) historical/industry/research background & broader context,\n"
+            "  (3) technical, scientific, or local mechanisms and specific details,\n"
+            "  (4) practical implications & why this matters to readers interested in this topic,\n"
+            "  (5) open questions, limitations, and what to watch next.\n"
+            "- HONESTY & FACTUAL GROUNDING (CRITICAL):\n"
+            f"{grounding_note}"
+            "  Clearly distinguish confirmed facts reported in the source from general background explanation "
+            "and context (e.g., phrasing such as 「一般的な背景として」「この分野では」「今回報じられた点からは」). "
+            "NEVER fabricate quotes, numbers, dates, benchmarks, prices, or unconfirmed announcements.\n"
+            "- Preserve technical accuracy (theoretical/quantum physics terms, ZMK/split keyboard/ESP32-S3/ESP-IDF/"
+            "e-paper hardware names, Yokohama place names, Google Gemini/Antigravity product names).\n"
             f"- Category MUST be '{target_cat}' (valid values: physics, maker, yokohama, ai_google, watch).\n"
-            "- Tags: 2 to 5 lowercase ASCII slugs matching ^[a-z0-9][a-z0-9_-]*$.\n"
+            "- Tags: 2 to 6 lowercase ASCII slugs matching ^[a-z0-9][a-z0-9_-]*$.\n"
             f"- User active watch topics (reuse matching slugs when relevant): {topics_hint}\n\n"
             f"Source: {item.source}\n"
             f"Source language: {item.language}\n"
@@ -232,7 +273,8 @@ class GeminiSummarizer(ArticleSummarizer):
             f"Title: {item.title}\n"
             f"URL: {item.url}\n"
             f"Raw tags: {', '.join(item.raw_tags)}\n"
-            f"Snippet/Content:\n{item.summary}\n"
+            f"RSS Snippet:\n{item.summary}\n\n"
+            f"{source_body_block}"
         )
 
         interaction = client.interactions.create(

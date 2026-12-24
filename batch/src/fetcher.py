@@ -14,6 +14,7 @@ Core categories:
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import html
 import logging
@@ -22,9 +23,10 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
@@ -58,9 +60,24 @@ ALL_CATEGORIES: tuple[str, ...] = (
 )
 VALID_CATEGORIES: frozenset[str] = frozenset(ALL_CATEGORIES)
 
+# Target balanced daily volume for ~1-hour one-way commute reading (28 articles/day).
+DEFAULT_MAX_ARTICLES = 28
+DEFAULT_CATEGORY_QUOTAS: dict[str, int] = {
+    CATEGORY_PHYSICS: 8,
+    CATEGORY_MAKER: 8,
+    CATEGORY_YOKOHAMA: 6,
+    CATEGORY_AI_GOOGLE: 6,
+}
+
+# Article excerpt extraction defaults.
+DEFAULT_EXCERPT_TIMEOUT_SECONDS = 7.0
+DEFAULT_EXCERPT_MAX_CHARS = 6000
+DEFAULT_EXCERPT_MAX_BYTES = 512 * 1024
+
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _TITLE_DEDUP_RE = re.compile(r"[\s\-_|:：・,、。.\"'「」『』()（）\[\]【】!?！？]+")
+_CHARSET_RE = re.compile(r"charset=([a-zA-Z0-9_\-]+)", re.IGNORECASE)
 _ATOM_NS = "{http://www.w3.org/2005/Atom}"
 
 GOOGLE_NEWS_RSS_BASE = "https://news.google.com/rss/search"
@@ -80,6 +97,7 @@ class RawItem:
     category: str = CATEGORY_PHYSICS
     raw_tags: tuple[str, ...] = field(default_factory=tuple)
     language: str = "ja"
+    body_excerpt: str = ""
 
     def stable_id(self, edition: str) -> str:
         """Return a deterministic, C-friendly ASCII article ID."""
@@ -113,56 +131,70 @@ def build_google_news_rss_url(query: str, lang: str = "ja") -> str:
     return f"{GOOGLE_NEWS_RSS_BASE}?q={encoded}&hl=ja&gl=JP&ceid=JP:ja"
 
 
-# Default Design Doc v2 Google News RSS queries across the 4 core categories.
+# Default Design Doc v3 Google News RSS queries across the 4 core categories.
 DEFAULT_GOOGLE_NEWS_QUERIES: tuple[GoogleNewsQuery, ...] = (
     GoogleNewsQuery(
         category=CATEGORY_PHYSICS,
         query='("theoretical physics" OR "quantum gravity" OR "particle physics" OR "theory of everything") when:7d',
         lang="en",
         label="Physics (EN)",
-        max_items=6,
+        max_items=10,
     ),
     GoogleNewsQuery(
         category=CATEGORY_PHYSICS,
         query="(理論物理学 OR 量子重力 OR 素粒子物理学 OR 万物の理論) when:7d",
         lang="ja",
         label="Physics (JP)",
-        max_items=6,
+        max_items=10,
     ),
     GoogleNewsQuery(
         category=CATEGORY_MAKER,
-        query='("ZMK" keyboard OR "ESP32" DIY OR "mechanical keyboard" firmware) when:7d',
+        query='("ZMK" OR "split keyboard" OR "mechanical keyboard" firmware OR "DIY hardware") when:14d',
         lang="en",
-        label="Maker (EN)",
-        max_items=6,
+        label="Maker Keyboards (EN)",
+        max_items=8,
     ),
     GoogleNewsQuery(
         category=CATEGORY_MAKER,
-        query="(ZMK キーボード OR ESP32 電子工作 OR 自作キーボード) when:7d",
+        query='("ESP32-S3" OR "ESP-IDF" OR "e-paper" OR "e-ink" ESP32) when:14d',
+        lang="en",
+        label="Maker ESP32 & E-Paper (EN)",
+        max_items=8,
+    ),
+    GoogleNewsQuery(
+        category=CATEGORY_MAKER,
+        query="(ZMK OR 分割キーボード OR 自作キーボード) when:14d",
         lang="ja",
-        label="Maker (JP)",
-        max_items=6,
+        label="Maker Keyboards (JP)",
+        max_items=8,
+    ),
+    GoogleNewsQuery(
+        category=CATEGORY_MAKER,
+        query="(ESP32-S3 OR ESP-IDF OR 電子ペーパー OR ESP32 電子工作) when:14d",
+        lang="ja",
+        label="Maker ESP32 & E-Paper (JP)",
+        max_items=8,
     ),
     GoogleNewsQuery(
         category=CATEGORY_YOKOHAMA,
         query="(横浜 観光 OR 横浜 イベント OR みなとみらい イベント) when:7d",
         lang="ja",
         label="Yokohama (JP)",
-        max_items=8,
+        max_items=12,
     ),
     GoogleNewsQuery(
         category=CATEGORY_AI_GOOGLE,
         query='("Google Gemini" OR "Google Antigravity" OR "Gemini API") when:7d',
         lang="en",
         label="Google AI (EN)",
-        max_items=6,
+        max_items=10,
     ),
     GoogleNewsQuery(
         category=CATEGORY_AI_GOOGLE,
         query="(Google Gemini OR Google Antigravity OR Gemini 最新) when:7d",
         lang="ja",
         label="Google AI (JP)",
-        max_items=6,
+        max_items=10,
     ),
 )
 
@@ -170,7 +202,7 @@ DEFAULT_GOOGLE_NEWS_QUERIES: tuple[GoogleNewsQuery, ...] = (
 def build_watch_queries(
     topics: Sequence[str],
     max_topics: int = 4,
-    max_items_per_query: int = 5,
+    max_items_per_query: int = 6,
 ) -> list[GoogleNewsQuery]:
     """Generate dynamic Google News RSS queries for active watch topics."""
     queries: list[GoogleNewsQuery] = []
@@ -403,18 +435,211 @@ def deduplicate_items(items: Sequence[RawItem]) -> list[RawItem]:
     return unique
 
 
+class _ArticleTextParser(HTMLParser):
+    """Lightweight stdlib HTML parser extracting readable article paragraphs."""
+
+    _SKIP_TAGS = frozenset(
+        {"script", "style", "noscript", "svg", "header", "footer", "nav", "aside", "form", "button", "iframe"}
+    )
+    _BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "li", "blockquote"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._block_stack: list[str] = []
+        self._buf: list[str] = []
+        self.paragraphs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth == 0 and t in self._BLOCK_TAGS:
+            if not self._block_stack:
+                self._buf = []
+            self._block_stack.append(t)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._block_stack and self._block_stack[-1] == t:
+            self._block_stack.pop()
+            if not self._block_stack:
+                text = _WS_RE.sub(" ", "".join(self._buf)).strip()
+                self._buf = []
+                if len(text) >= 20:
+                    self.paragraphs.append(text)
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and self._block_stack and data:
+            self._buf.append(data)
+
+
+def extract_article_text(
+    html_text: str,
+    max_chars: int = DEFAULT_EXCERPT_MAX_CHARS,
+) -> str:
+    """Extract clean plain-text body paragraphs from HTML, capped at ``max_chars``."""
+    if not html_text or max_chars <= 0:
+        return ""
+    parser = _ArticleTextParser()
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:  # noqa: BLE001 - best-effort HTML parsing
+        return ""
+
+    deduped: list[str] = []
+    prev = ""
+    total = 0
+    for para in parser.paragraphs:
+        if para == prev:
+            continue
+        prev = para
+        sep_len = 2 if deduped else 0
+        remaining = max_chars - total - sep_len
+        if remaining <= 0:
+            break
+        if len(para) > remaining:
+            deduped.append(para[:remaining].rstrip())
+            break
+        deduped.append(para)
+        total += sep_len + len(para)
+    return "\n\n".join(deduped).strip()
+
+
+def _decode_html_bytes(raw_bytes: bytes, content_type: str = "") -> str:
+    """Decode raw HTML response bytes using Content-Type charset or UTF-8 fallback."""
+    match = _CHARSET_RE.search(content_type or "")
+    charset = match.group(1) if match else "utf-8"
+    try:
+        return raw_bytes.decode(charset, errors="replace")
+    except LookupError:
+        return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _is_google_news_shell(url: str, extracted: str, raw_html: str) -> bool:
+    """Detect opaque Google News JS-redirect/consent shells that carry no article body."""
+    if "news.google.com" not in (url or "").lower():
+        return False
+    lower_html = raw_html[:4096].lower()
+    if len(extracted) < 180 and (
+        "google news" in lower_html
+        or "consent.google" in lower_html
+        or "window.location" in lower_html
+        or "c-wiz" in lower_html
+    ):
+        return True
+    return False
+
+
+def fetch_article_excerpt(
+    url: str,
+    timeout_seconds: float = DEFAULT_EXCERPT_TIMEOUT_SECONDS,
+    max_chars: int = DEFAULT_EXCERPT_MAX_CHARS,
+    max_bytes: int = DEFAULT_EXCERPT_MAX_BYTES,
+    user_agent: str = "epaper-news-reader-batch/2.0",
+    fetcher_fn: Callable[[str], bytes] | None = None,
+) -> str:
+    """Best-effort fetch & extract plain-text article excerpt; returns ``""`` on any error."""
+    clean_url = (url or "").strip()
+    if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
+        return ""
+
+    content_type = "text/html; charset=utf-8"
+    final_url = clean_url
+    try:
+        if fetcher_fn is not None:
+            raw_bytes = fetcher_fn(clean_url)[:max_bytes]
+        else:
+            req = urllib.request.Request(
+                clean_url,
+                headers={
+                    "User-Agent": user_agent,
+                    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                final_url = resp.geturl() or clean_url
+                content_type = resp.headers.get("Content-Type", "") or ""
+                if content_type and "html" not in content_type.lower() and "text/plain" not in content_type.lower():
+                    return ""
+                raw_bytes = resp.read(max_bytes)
+    except Exception as exc:  # noqa: BLE001 - graceful fallback on paywall/403/timeout/redirect
+        logger.debug("Skipping article excerpt for %s: %s", clean_url, exc)
+        return ""
+
+    if not raw_bytes:
+        return ""
+    html_text = _decode_html_bytes(raw_bytes, content_type)
+    extracted = extract_article_text(html_text, max_chars=max_chars)
+    if _is_google_news_shell(final_url, extracted, html_text):
+        return ""
+    if len(extracted) < 80:
+        return ""
+    return extracted
+
+
+def enrich_items_with_excerpts(
+    items: Sequence[RawItem],
+    timeout_seconds: float = DEFAULT_EXCERPT_TIMEOUT_SECONDS,
+    max_chars: int = DEFAULT_EXCERPT_MAX_CHARS,
+    max_workers: int = 4,
+    fetcher_fn: Callable[[str], bytes] | None = None,
+) -> list[RawItem]:
+    """Best-effort parallel enrichment of :class:`RawItem` records with ``body_excerpt``."""
+    if not items:
+        return []
+    workers = max(1, min(int(max_workers), len(items)))
+
+    def _enrich_one(item: RawItem) -> RawItem:
+        if item.body_excerpt:
+            return item
+        excerpt = fetch_article_excerpt(
+            item.url,
+            timeout_seconds=timeout_seconds,
+            max_chars=max_chars,
+            fetcher_fn=fetcher_fn,
+        )
+        return replace(item, body_excerpt=excerpt) if excerpt else item
+
+    if workers == 1:
+        return [_enrich_one(item) for item in items]
+
+    enriched: list[RawItem | None] = [None] * len(items)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        future_map = {executor.submit(_enrich_one, item): idx for idx, item in enumerate(items)}
+        for fut in concurrent.futures.as_completed(future_map):
+            idx = future_map[fut]
+            try:
+                enriched[idx] = fut.result()
+            except Exception as exc:  # noqa: BLE001 - never fail batch on excerpt error
+                logger.debug("Excerpt enrichment failed for index %d: %s", idx, exc)
+                enriched[idx] = items[idx]
+    return [it if it is not None else items[i] for i, it in enumerate(enriched)]
+
+
 def select_balanced_items(
     items: Sequence[RawItem],
-    max_items: int = 14,
+    max_items: int = DEFAULT_MAX_ARTICLES,
     category_order: Sequence[str] = ALL_CATEGORIES,
+    category_quotas: dict[str, int] | None = None,
 ) -> list[RawItem]:
     """Deduplicate and select a category-balanced list of up to ``max_items`` articles.
 
-    Items within each category are ordered newest-first (``published_at`` desc),
-    then drawn round-robin across categories so every category receives fair
-    representation in the daily digest (~12-16 articles/day).
+    Items within each category are ordered newest-first (``published_at`` desc).
+    When ``category_quotas`` are applied (default: ``physics: 8, maker: 8,
+    yokohama: 6, ai_google: 6`` when ``max_items >= 24``), each category first
+    draws up to its target quota (reserving dynamic ``watch`` slots if present),
+    and any remaining capacity is backfilled round-robin so the daily digest
+    reaches ``max_items`` (hard-capped at the schema limit of 50).
     """
-    if max_items <= 0:
+    capped_max = min(max_items, 50)
+    if capped_max <= 0:
         return []
 
     unique = deduplicate_items(items)
@@ -434,7 +659,30 @@ def select_balanced_items(
     selected: list[RawItem] = []
     cursors: dict[str, int] = {c: 0 for c in ordered_cats}
 
-    while len(selected) < max_items:
+    # Apply target category quotas for full-volume runs (or when explicitly supplied).
+    quotas = category_quotas
+    if quotas is None and capped_max >= 24:
+        quotas = DEFAULT_CATEGORY_QUOTAS
+
+    if quotas is not None:
+        # Reserve up to 4 dynamic watch slots when active watch items exist.
+        if CATEGORY_WATCH in buckets and CATEGORY_WATCH not in quotas:
+            watch_target = min(len(buckets[CATEGORY_WATCH]), 4, capped_max)
+            for _ in range(watch_target):
+                selected.append(buckets[CATEGORY_WATCH][cursors[CATEGORY_WATCH]])
+                cursors[CATEGORY_WATCH] += 1
+
+        for cat in ordered_cats:
+            if len(selected) >= capped_max:
+                break
+            target = quotas.get(cat, 0)
+            while cursors[cat] < len(buckets[cat]) and cursors[cat] < target:
+                selected.append(buckets[cat][cursors[cat]])
+                cursors[cat] += 1
+                if len(selected) >= capped_max:
+                    break
+
+    while len(selected) < capped_max:
         progressed = False
         for cat in ordered_cats:
             idx = cursors[cat]
@@ -443,7 +691,7 @@ def select_balanced_items(
                 selected.append(bucket[idx])
                 cursors[cat] = idx + 1
                 progressed = True
-                if len(selected) >= max_items:
+                if len(selected) >= capped_max:
                     break
         if not progressed:
             break
@@ -470,7 +718,7 @@ class ChannelSource(ABC):
     channel: str
 
     @abstractmethod
-    def fetch(self, topics: Sequence[str] = (), max_items: int = 14) -> list[RawItem]:
+    def fetch(self, topics: Sequence[str] = (), max_items: int = DEFAULT_MAX_ARTICLES) -> list[RawItem]:
         """Fetch raw items across categories, including dynamic watch topics."""
 
 
@@ -505,7 +753,7 @@ class GoogleNewsRSSSource(ChannelSource):
         watch_queries = build_watch_queries(topics, max_topics=self.max_watch_topics)
         return list(self.queries) + watch_queries
 
-    def fetch(self, topics: Sequence[str] = (), max_items: int = 14) -> list[RawItem]:
+    def fetch(self, topics: Sequence[str] = (), max_items: int = DEFAULT_MAX_ARTICLES) -> list[RawItem]:
         collected: list[RawItem] = []
         all_queries = self.build_queries(topics)
 
@@ -582,7 +830,7 @@ class LocalFeedFileSource(ChannelSource):
                 )
         self.channel = channel
 
-    def fetch(self, topics: Sequence[str] = (), max_items: int = 14) -> list[RawItem]:
+    def fetch(self, topics: Sequence[str] = (), max_items: int = DEFAULT_MAX_ARTICLES) -> list[RawItem]:
         collected: list[RawItem] = []
         for spec in self.files:
             xml_bytes = spec.path.read_bytes()
@@ -612,7 +860,7 @@ class SourceRegistry:
     def fetch_all(
         self,
         topics: Sequence[str] = (),
-        max_items_per_source: int = 14,
+        max_items_per_source: int = DEFAULT_MAX_ARTICLES,
         deduplicate: bool = True,
     ) -> list[RawItem]:
         results: list[RawItem] = []

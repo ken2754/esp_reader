@@ -42,8 +42,8 @@ extern "C" {
  *   -------+---------------------------------------+----------------------------------------
  *   UP     | UI_EV_PREV                            | 1s -> UI_EV_TOGGLE_ORIENT
  *   DOWN   | UI_EV_NEXT                            | 1s -> UI_EV_TOGGLE_FONT
- *   PUSH   | List: UI_EV_SELECT / Reader: UI_EV_STAR | 1s -> UI_EV_STAR
- *   BOOT   | Reader: UI_EV_BACK / List: UI_EV_STAR | 2s -> latches manual Wi-Fi sync flag
+ *   PUSH   | List: UI_EV_SELECT / Reader: UI_EV_BACK | 1s -> UI_EV_STAR
+ *   BOOT   | List: UI_EV_STAR   / Reader: UI_EV_STAR | 2s -> latches manual Wi-Fi sync flag
  *          |                                       |       (check input_driver_sync_requested())
  */
 

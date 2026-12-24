@@ -7,6 +7,7 @@
 #include "input_driver.h"
 #include "layout_engine.h"
 #include "news_models.h"
+#include "power_pmic.h"
 #include "storage.h"
 #include "ui_state.h"
 #include "wifi_sync.h"
@@ -30,6 +31,19 @@ static digest_doc_t s_digest;
 static device_state_t s_state;
 static ui_ctx_t s_ui;
 
+static ui_power_status_t read_ui_power_status(ui_power_mode_t mode)
+{
+    power_status_t ps;
+    power_pmic_read(&ps);
+
+    ui_power_status_t ups;
+    ups.available = ps.available;
+    ups.battery_pct = ps.battery_pct;
+    ups.charging = ps.charging;
+    ups.mode = mode;
+    return ups;
+}
+
 #ifdef ESP_PLATFORM
 static wifi_sync_config_t s_sync_cfg;
 
@@ -42,8 +56,16 @@ static wifi_sync_config_t s_sync_cfg;
 static bool run_wifi_sync_cycle(const char *reason)
 {
     ESP_LOGI(TAG, "Starting Wi-Fi + Sync API cycle (%s)", reason);
+    ui_power_status_t syncing = read_ui_power_status(UI_POWER_SYNCING);
+    ui_set_power_status(&s_ui, &syncing);
+    if (s_epd.initialized && s_ui.epd != NULL) {
+        ui_refresh_power_badge(&s_ui);
+    }
+
     if (!wifi_sync_load_config_from_nvs(&s_sync_cfg)) {
         ESP_LOGW(TAG, "Sync skipped: NVS 'secrets' config incomplete or missing");
+        ui_power_status_t active = read_ui_power_status(UI_POWER_ACTIVE);
+        ui_set_power_status(&s_ui, &active);
         return false;
     }
 
@@ -56,6 +78,9 @@ static bool run_wifi_sync_cycle(const char *reason)
              res.wifi_connected, res.sntp_synced, res.state_uploaded,
              res.digest_downloaded, res.digest_not_modified, res.conflict_detected,
              (unsigned)s_digest.article_count);
+
+    ui_power_status_t active = read_ui_power_status(UI_POWER_ACTIVE);
+    ui_set_power_status(&s_ui, &active);
     return res.digest_downloaded;
 }
 
@@ -65,9 +90,15 @@ static void enter_nightly_deep_sleep(const char *reason)
         storage_save_state_file(
             STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME, &s_state);
     }
+
+    ui_power_status_t sleeping = read_ui_power_status(UI_POWER_SLEEPING);
+    ui_set_power_status(&s_ui, &sleeping);
+    ui_show_sleep_indicator(&s_ui);
+
     epd_hal_sleep(&s_epd);
     storage_unmount();
     input_driver_prepare_sleep();
+    power_pmic_prepare_deep_sleep();
 
     time_t now = time(NULL);
     int64_t now_utc = ((int64_t)now >= APP_MIN_VALID_EPOCH_SEC) ? (int64_t)now : 0;
@@ -102,6 +133,7 @@ void app_main(void)
     epd_hal_init(&s_epd);
     font_renderer_init_from_partition(&s_font, "fonts");
     input_driver_init(&s_input);
+    power_pmic_init();
 
     storage_load_state_file(STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_STATE_FILENAME, &s_state);
     storage_load_digest_file(STORAGE_DEFAULT_MOUNT_POINT "/" STORAGE_DIGEST_FILENAME,
@@ -111,16 +143,25 @@ void app_main(void)
     esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
     if (wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
         /* (a) Scheduled nightly 04:30 JST wake-up: sync, render fresh List, immediately sleep */
+        ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
         run_wifi_sync_cycle("scheduled timer wake");
         ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
+        ui_power_status_t active = read_ui_power_status(UI_POWER_ACTIVE);
+        ui_set_power_status(&s_ui, &active);
         enter_nightly_deep_sleep("Nightly 04:30 JST sync complete");
     } else if (s_digest.article_count == 0) {
         /* (b) First cold boot / empty SD card: fetch initial digest automatically */
+        ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
         run_wifi_sync_cycle("no local digest on SD");
     }
 #endif
 
     ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
+    {
+        ui_power_status_t active = read_ui_power_status(UI_POWER_ACTIVE);
+        ui_set_power_status(&s_ui, &active);
+        ui_refresh_power_badge(&s_ui);
+    }
 
 #ifdef ESP_PLATFORM
     uint32_t idle_ticks = 0;
@@ -139,7 +180,12 @@ void app_main(void)
             }
             if (run_wifi_sync_cycle("manual BOOT long-press")) {
                 ui_init(&s_ui, &s_digest, &s_state, &s_epd, &s_font, &s_layout_cache);
+                ui_power_status_t active = read_ui_power_status(UI_POWER_ACTIVE);
+                ui_set_power_status(&s_ui, &active);
+                ui_refresh_power_badge(&s_ui);
             } else {
+                ui_power_status_t active = read_ui_power_status(UI_POWER_ACTIVE);
+                ui_set_power_status(&s_ui, &active);
                 ui_render(&s_ui, EPD_REFRESH_FULL);
             }
         } else if (ev != UI_EV_NONE) {

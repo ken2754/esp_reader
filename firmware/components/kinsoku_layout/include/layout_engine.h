@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define LAYOUT_MAX_LINES        512u
+#define LAYOUT_MAX_LINES        1024u
 #define LAYOUT_MAX_PAGES        64u
 #define LAYOUT_MAX_ARTICLE_ID   64u
 

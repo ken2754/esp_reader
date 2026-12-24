@@ -47,7 +47,7 @@ static void test_input_short_press_list_and_reader(void)
     ASSERT_EQ(step_n(&drv, INPUT_BTN_BOOT, 3, UI_SCREEN_LIST), UI_EV_NONE);
     ASSERT_EQ(input_driver_step(&drv, 0, 20, UI_SCREEN_LIST), UI_EV_STAR);
 
-    /* Reader screen: UP -> PREV, DOWN -> NEXT, PUSH -> STAR, BOOT -> BACK */
+    /* Reader screen: UP -> PREV, DOWN -> NEXT, PUSH -> BACK, BOOT -> STAR */
     ASSERT_EQ(step_n(&drv, INPUT_BTN_UP, 3, UI_SCREEN_READER), UI_EV_NONE);
     ASSERT_EQ(input_driver_step(&drv, 0, 20, UI_SCREEN_READER), UI_EV_PREV);
 
@@ -55,10 +55,10 @@ static void test_input_short_press_list_and_reader(void)
     ASSERT_EQ(input_driver_step(&drv, 0, 20, UI_SCREEN_READER), UI_EV_NEXT);
 
     ASSERT_EQ(step_n(&drv, INPUT_BTN_PUSH, 3, UI_SCREEN_READER), UI_EV_NONE);
-    ASSERT_EQ(input_driver_step(&drv, 0, 20, UI_SCREEN_READER), UI_EV_STAR);
+    ASSERT_EQ(input_driver_step(&drv, 0, 20, UI_SCREEN_READER), UI_EV_BACK);
 
     ASSERT_EQ(step_n(&drv, INPUT_BTN_BOOT, 3, UI_SCREEN_READER), UI_EV_NONE);
-    ASSERT_EQ(input_driver_step(&drv, 0, 20, UI_SCREEN_READER), UI_EV_BACK);
+    ASSERT_EQ(input_driver_step(&drv, 0, 20, UI_SCREEN_READER), UI_EV_STAR);
 }
 
 static void test_input_long_press_orient_font_star(void)

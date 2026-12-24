@@ -4,6 +4,7 @@ CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -g \
            -I../components/font_renderer/include \
            -I../components/input_driver/include \
            -I../components/kinsoku_layout/include \
+           -I../components/power_pmic/include \
            -I../components/storage/include \
            -I../components/ui_state/include \
            -I../components/wifi_sync/include
@@ -14,6 +15,7 @@ COMP_SRCS := \
 	../components/input_driver/input_driver.c \
 	../components/kinsoku_layout/kinsoku.c \
 	../components/kinsoku_layout/layout_engine.c \
+	../components/power_pmic/power_pmic.c \
 	../components/storage/storage.c \
 	../components/ui_state/ui_state.c \
 	../components/wifi_sync/wifi_sync.c
@@ -55,6 +57,9 @@ $(OBJ_DIR)/kinsoku.o: ../components/kinsoku_layout/kinsoku.c | $(OBJ_DIR)
 	$(CC) $(CFLAGS) $(STACK_FLAG) -c $< -o $@
 
 $(OBJ_DIR)/layout_engine.o: ../components/kinsoku_layout/layout_engine.c | $(OBJ_DIR)
+	$(CC) $(CFLAGS) $(STACK_FLAG) -c $< -o $@
+
+$(OBJ_DIR)/power_pmic.o: ../components/power_pmic/power_pmic.c | $(OBJ_DIR)
 	$(CC) $(CFLAGS) $(STACK_FLAG) -c $< -o $@
 
 $(OBJ_DIR)/storage.o: ../components/storage/storage.c | $(OBJ_DIR)

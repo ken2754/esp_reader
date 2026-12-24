@@ -10,6 +10,7 @@ Usage (Cloud Run Jobs production):
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import logging
 import os
@@ -27,11 +28,13 @@ from src.fetcher import (
     CATEGORY_YOKOHAMA,
     CHANNEL_NEWS,
     DEFAULT_GOOGLE_NEWS_QUERIES,
+    DEFAULT_MAX_ARTICLES,
     GoogleNewsQuery,
     GoogleNewsRSSSource,
     LocalFeedFileSource,
     LocalFeedSpec,
     SourceRegistry,
+    enrich_items_with_excerpts,
     select_balanced_items,
 )
 from src.gcs_store import GCSStore, LocalDirectoryStore, StateStore
@@ -48,7 +51,7 @@ logger = logging.getLogger("epaper.batch")
 DEVICE_STATE_FILE = "device_state.json"
 TOPICS_WATCH_FILE = "topics_watch.json"
 DIGEST_LATEST_FILE = "digest_latest.json"
-DEFAULT_MAX_ARTICLES = 14
+DEFAULT_SUMMARY_WORKERS = 4
 
 
 def default_edition(now: datetime | None = None) -> str:
@@ -59,7 +62,7 @@ def default_edition(now: datetime | None = None) -> str:
 
 
 def load_queries_from_env() -> list[GoogleNewsQuery]:
-    """Load Google News RSS queries from ``GOOGLE_NEWS_QUERIES_JSON`` or v2 defaults."""
+    """Load Google News RSS queries from ``GOOGLE_NEWS_QUERIES_JSON`` or v3 defaults."""
     raw = os.environ.get("GOOGLE_NEWS_QUERIES_JSON", "").strip()
     if not raw:
         return list(DEFAULT_GOOGLE_NEWS_QUERIES)
@@ -72,10 +75,55 @@ def load_queries_from_env() -> list[GoogleNewsQuery]:
                 query=str(entry["query"]),
                 lang=str(entry.get("lang", "ja")),
                 label=str(entry.get("label", "")),
-                max_items=int(entry.get("max_items", 6)),
+                max_items=int(entry.get("max_items", 8)),
             )
         )
     return queries
+
+
+def _summarize_items(
+    raw_items: Sequence[Any],
+    summarizer: ArticleSummarizer,
+    target_edition: str,
+    active_topics: Sequence[str],
+    summary_workers: int,
+) -> list[dict[str, Any]]:
+    """Summarize items with bounded concurrency while preserving item order."""
+    fallback = HeuristicSummarizer()
+    if not raw_items:
+        return []
+
+    def _format_one(item: Any) -> dict[str, Any]:
+        try:
+            return summarizer.format_article(
+                item=item,
+                edition=target_edition,
+                active_topics=active_topics,
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate single-article LLM failures
+            logger.warning(
+                "Summarizer failed for %s (%s); falling back to heuristic: %s",
+                item.url,
+                item.category,
+                exc,
+            )
+            return fallback.format_article(
+                item=item,
+                edition=target_edition,
+                active_topics=active_topics,
+            )
+
+    workers = max(1, min(int(summary_workers), len(raw_items)))
+    if workers == 1:
+        return [_format_one(item) for item in raw_items]
+
+    ordered: list[dict[str, Any] | None] = [None] * len(raw_items)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        future_map = {executor.submit(_format_one, item): idx for idx, item in enumerate(raw_items)}
+        for fut in concurrent.futures.as_completed(future_map):
+            idx = future_map[fut]
+            ordered[idx] = fut.result()
+    return [block for block in ordered if block is not None]
 
 
 def run_batch(
@@ -85,6 +133,8 @@ def run_batch(
     edition: str | None = None,
     max_articles: int = DEFAULT_MAX_ARTICLES,
     now_iso: str | None = None,
+    enrich_excerpts: bool = False,
+    summary_workers: int = DEFAULT_SUMMARY_WORKERS,
 ) -> dict[str, Any]:
     """Execute one stateless batch run against ``store``.
 
@@ -93,8 +143,10 @@ def run_batch(
        from GCS (missing objects on first run are handled cleanly).
     2. Run the star-to-topic promotion/decay/immediate-unstar loop -> new ``topics_watch.json``.
     3. Fetch cross-media Google News RSS items across core categories + dynamic ``watch`` queries.
-    4. Translate and format all items (EN + JP) into natural Japanese text-only blocks.
-    5. Write ``topics_watch.json`` and ``digest_latest.json`` with ``if_generation_match`` concurrency.
+    4. Best-effort fetch readable article body excerpts when ``enrich_excerpts=True``.
+    5. Translate and format all items (EN + JP) into rich Japanese text-only deep-dive blocks
+       using bounded concurrency (``summary_workers``).
+    6. Write ``topics_watch.json`` and ``digest_latest.json`` with ``if_generation_match`` concurrency.
     """
     ts = now_iso or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     target_edition = edition or default_edition()
@@ -120,28 +172,23 @@ def run_batch(
     )
     raw_items = select_balanced_items(fetched_items, max_items=max_articles)
 
-    fallback = HeuristicSummarizer()
-    articles: list[dict[str, Any]] = []
-    for item in raw_items:
-        try:
-            block = summarizer.format_article(
-                item=item,
-                edition=target_edition,
-                active_topics=active_topics,
-            )
-        except Exception as exc:  # noqa: BLE001 - isolate single-article LLM failures
-            logger.warning(
-                "Summarizer failed for %s (%s); falling back to heuristic: %s",
-                item.url,
-                item.category,
-                exc,
-            )
-            block = fallback.format_article(
-                item=item,
-                edition=target_edition,
-                active_topics=active_topics,
-            )
-        articles.append(block)
+    excerpts_enriched = 0
+    if enrich_excerpts and raw_items:
+        raw_items = enrich_items_with_excerpts(raw_items, max_workers=summary_workers)
+        excerpts_enriched = sum(1 for it in raw_items if it.body_excerpt)
+        logger.info(
+            "Fetched readable body excerpts for %d/%d articles",
+            excerpts_enriched,
+            len(raw_items),
+        )
+
+    articles = _summarize_items(
+        raw_items=raw_items,
+        summarizer=summarizer,
+        target_edition=target_edition,
+        active_topics=active_topics,
+        summary_workers=summary_workers,
+    )
 
     next_digest_rev = (
         (prior_digest_doc.revision + 1)
@@ -174,6 +221,7 @@ def run_batch(
     return {
         "edition": target_edition,
         "articles_count": len(articles),
+        "excerpts_enriched": excerpts_enriched,
         "categories": category_counts,
         "active_topics": active_topics,
         "digest_revision": written_digest.revision,
@@ -193,7 +241,7 @@ def _seed_output_dir(fixture_dir: Path, output_dir: Path) -> None:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Stateless nightly batch pipeline for the e-paper news reader (v2)."
+        description="Stateless nightly batch pipeline for the e-paper news reader (v3 commute volume)."
     )
     parser.add_argument(
         "--dry-run",
@@ -222,7 +270,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--max-articles",
         type=int,
         default=int(os.environ.get("DIGEST_MAX_ARTICLES", str(DEFAULT_MAX_ARTICLES))),
-        help="Maximum articles to include in digest_latest.json (default: 14).",
+        help=f"Maximum articles to include in digest_latest.json (default: {DEFAULT_MAX_ARTICLES}).",
+    )
+    parser.add_argument(
+        "--summary-workers",
+        type=int,
+        default=int(os.environ.get("DIGEST_SUMMARY_WORKERS", str(DEFAULT_SUMMARY_WORKERS))),
+        help=f"Bounded worker threads for excerpt extraction and Gemini summarization (default: {DEFAULT_SUMMARY_WORKERS}).",
     )
     return parser
 
@@ -275,10 +329,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             logger.warning("No fixture XML files found in %s", args.fixture_dir)
         registry = SourceRegistry([LocalFeedFileSource(feed_specs)])
         summarizer: ArticleSummarizer = HeuristicSummarizer()
+        enrich_excerpts = False
     else:
         store = GCSStore()
         registry = SourceRegistry([GoogleNewsRSSSource(load_queries_from_env())])
         summarizer = GeminiSummarizer()
+        enrich_excerpts = True
 
     summary = run_batch(
         store=store,
@@ -286,6 +342,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         summarizer=summarizer,
         edition=args.edition,
         max_articles=args.max_articles,
+        enrich_excerpts=enrich_excerpts,
+        summary_workers=args.summary_workers,
     )
     logger.info("Batch run complete: %s", json.dumps(summary, ensure_ascii=False))
     return 0

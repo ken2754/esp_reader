@@ -27,7 +27,9 @@ from src.fetcher import (  # noqa: E402
     CATEGORY_WATCH,
     CATEGORY_YOKOHAMA,
     CHANNEL_NEWS,
+    DEFAULT_CATEGORY_QUOTAS,
     DEFAULT_GOOGLE_NEWS_QUERIES,
+    DEFAULT_MAX_ARTICLES,
     GoogleNewsQuery,
     GoogleNewsRSSSource,
     LocalFeedFileSource,
@@ -37,6 +39,9 @@ from src.fetcher import (  # noqa: E402
     build_google_news_rss_url,
     build_watch_queries,
     deduplicate_items,
+    enrich_items_with_excerpts,
+    extract_article_text,
+    fetch_article_excerpt,
     parse_feed_xml,
     select_balanced_items,
 )
@@ -585,6 +590,249 @@ class TestDryRunAndFirstRunEndToEnd(unittest.TestCase):
         assert digest_doc is not None and topics_doc is not None
         _validate_against_schema("digest_latest.schema.json", digest_doc.data)
         _validate_against_schema("topics_watch.schema.json", topics_doc.data)
+
+
+class TestCommuteVolumeUpgrades(unittest.TestCase):
+    def test_default_volume_and_category_quotas(self) -> None:
+        self.assertEqual(DEFAULT_MAX_ARTICLES, 28)
+        self.assertLessEqual(DEFAULT_MAX_ARTICLES, 50)
+        self.assertEqual(
+            DEFAULT_CATEGORY_QUOTAS,
+            {
+                CATEGORY_PHYSICS: 8,
+                CATEGORY_MAKER: 8,
+                CATEGORY_YOKOHAMA: 6,
+                CATEGORY_AI_GOOGLE: 6,
+            },
+        )
+        self.assertEqual(sum(DEFAULT_CATEGORY_QUOTAS.values()), DEFAULT_MAX_ARTICLES)
+
+        # Build 12 items per core category + 5 watch items
+        items: list[RawItem] = []
+        for cat in (CATEGORY_PHYSICS, CATEGORY_MAKER, CATEGORY_YOKOHAMA, CATEGORY_AI_GOOGLE, CATEGORY_WATCH):
+            count = 5 if cat == CATEGORY_WATCH else 12
+            for i in range(count):
+                items.append(
+                    RawItem(
+                        external_id=f"{cat}-{i}",
+                        source=f"Source {cat}",
+                        channel=CHANNEL_NEWS,
+                        category=cat,
+                        title=f"{cat} Article Title {i}",
+                        summary=f"Summary text for {cat} article {i}.",
+                        url=f"https://example.com/{cat}/{i}",
+                        published_at=f"2026-12-24T{i:02d}:00:00Z",
+                        language="en",
+                    )
+                )
+
+        # Without watch items -> exact 8/8/6/6 = 28
+        core_only = [it for it in items if it.category != CATEGORY_WATCH]
+        selected_core = select_balanced_items(core_only, max_items=DEFAULT_MAX_ARTICLES)
+        self.assertEqual(len(selected_core), 28)
+        core_counts = Counter(it.category for it in selected_core)
+        self.assertEqual(dict(core_counts), DEFAULT_CATEGORY_QUOTAS)
+
+        # With watch items -> dynamic watch slots reserved, total capped at 28
+        selected_with_watch = select_balanced_items(items, max_items=DEFAULT_MAX_ARTICLES)
+        self.assertEqual(len(selected_with_watch), 28)
+        watch_counts = Counter(it.category for it in selected_with_watch)
+        self.assertGreaterEqual(watch_counts[CATEGORY_WATCH], 1)
+        self.assertLessEqual(watch_counts[CATEGORY_WATCH], 4)
+
+        # Hard schema cap at 50 even if caller asks for more
+        selected_capped = select_balanced_items(items, max_items=100)
+        self.assertEqual(len(selected_capped), 50)
+
+    def test_maker_queries_cover_zmk_split_esp32_espidf_epaper_and_diy(self) -> None:
+        maker_queries = [q for q in DEFAULT_GOOGLE_NEWS_QUERIES if q.category == CATEGORY_MAKER]
+        en_blob = " ".join(q.query.lower() for q in maker_queries if q.lang == "en")
+        ja_blob = " ".join(q.query.lower() for q in maker_queries if q.lang == "ja")
+        for term in ("zmk", "split keyboard", "esp32-s3", "esp-idf", "e-paper", "diy hardware"):
+            self.assertIn(term, en_blob)
+        for term in ("zmk", "分割キーボード", "esp32-s3", "esp-idf", "電子ペーパー"):
+            self.assertIn(term, ja_blob)
+
+    def test_extract_article_text_strips_boilerplate_and_caps_length(self) -> None:
+        sample_html = (
+            "<html><head><style>.x{color:red}</style><script>alert(1)</script></head>"
+            "<body>"
+            "<nav><p>Navigation menu item should be skipped here completely.</p></nav>"
+            "<article>"
+            "<h1>Breakthrough in ESP32-S3 E-Paper Low Power Firmware</h1>"
+            "<p>Researchers and DIY hardware builders have released an updated ESP-IDF driver targeting 1bpp monochrome panels.</p>"
+            "<p>Researchers and DIY hardware builders have released an updated ESP-IDF driver targeting 1bpp monochrome panels.</p>"
+            "<p>The revised partial refresh routine cuts wake time significantly during offline morning digest sync sessions.</p>"
+            "</article>"
+            "<footer><p>Copyright notice footer text should also be skipped.</p></footer>"
+            "</body></html>"
+        )
+        text = extract_article_text(sample_html, max_chars=6000)
+        self.assertIn("Breakthrough in ESP32-S3 E-Paper", text)
+        self.assertIn("revised partial refresh routine", text)
+        self.assertNotIn("alert(1)", text)
+        self.assertNotIn("Navigation menu", text)
+        self.assertNotIn("Copyright notice", text)
+        # Adjacent duplicate paragraph should be deduplicated
+        self.assertEqual(text.count("updated ESP-IDF driver"), 1)
+
+        capped = extract_article_text(sample_html, max_chars=80)
+        self.assertLessEqual(len(capped), 80)
+
+    def test_fetch_article_excerpt_handles_errors_and_google_news_shell(self) -> None:
+        def failing_fetch(_url: str) -> bytes:
+            raise TimeoutError("simulated timeout")
+
+        self.assertEqual(
+            fetch_article_excerpt("https://example.com/blocked", fetcher_fn=failing_fetch),
+            "",
+        )
+
+        # Google News JS redirect shell yields empty excerpt cleanly
+        shell_html = (
+            "<html><head><title>Google News</title></head>"
+            "<body><c-wiz><script>window.location='https://example.com';</script></c-wiz></body></html>"
+        ).encode("utf-8")
+        self.assertEqual(
+            fetch_article_excerpt(
+                "https://news.google.com/rss/articles/CBMiOpaqueRedirect",
+                fetcher_fn=lambda _u: shell_html,
+            ),
+            "",
+        )
+
+        # Valid HTML enriches items in parallel without modifying items that fail
+        good_html = (
+            "<html><body><article>"
+            "<p>First substantial paragraph describing the new split wireless keyboard build using ZMK firmware on nRF52840 controllers.</p>"
+            "<p>Second substantial paragraph detailing the battery life measurements and custom e-paper status display integration notes.</p>"
+            "</article></body></html>"
+        ).encode("utf-8")
+
+        def mixed_fetch(url: str) -> bytes:
+            if "good" in url:
+                return good_html
+            raise RuntimeError("403 forbidden")
+
+        items = [
+            RawItem(
+                external_id="1",
+                source="Hackaday",
+                channel=CHANNEL_NEWS,
+                category=CATEGORY_MAKER,
+                title="ZMK Build",
+                summary="Short",
+                url="https://example.com/good",
+                published_at="2026-12-24T01:00:00Z",
+                language="en",
+            ),
+            RawItem(
+                external_id="2",
+                source="Paywall",
+                channel=CHANNEL_NEWS,
+                category=CATEGORY_PHYSICS,
+                title="Paywalled",
+                summary="Short",
+                url="https://example.com/bad",
+                published_at="2026-12-24T00:00:00Z",
+                language="en",
+            ),
+        ]
+        enriched = enrich_items_with_excerpts(items, max_workers=2, fetcher_fn=mixed_fetch)
+        self.assertIn("split wireless keyboard", enriched[0].body_excerpt)
+        self.assertEqual(enriched[1].body_excerpt, "")
+
+    def test_gemini_deep_dive_prompt_and_12_paragraph_schema_validation(self) -> None:
+        base_para = (
+            "今回報じられた研究では、量子重力理論におけるブラックホールの情報問題に対して新たな数値的アプローチが提案された。"
+            "一般的な背景として、一般相対性理論と量子力学を矛盾なく統合する試みは半世紀以上にわたり理論物理学の最大課題であり続けている。"
+            "この手法は将来の観測データや理論的検証と照らし合わせることで、さらなる精緻化が期待される。"
+        )
+        paragraphs = [f"第{i + 1}段落。{base_para}" for i in range(12)]
+        total_chars = sum(len(p) for p in paragraphs)
+        self.assertGreaterEqual(total_chars, 1800)
+
+        mock_client = MagicMock()
+        mock_client.interactions.create.return_value = SimpleNamespace(
+            output_text=json.dumps(
+                {
+                    "title": "量子重力理論の新手法、ブラックホール情報問題の解明に前進",
+                    "lead": "研究チームが一般相対性理論と量子力学の整合性に迫る新しいアプローチを発表し、今後の検証が注目されています。",
+                    "paragraphs": paragraphs,
+                    "tags": ["quantum-gravity", "physics", "black-hole"],
+                    "category": "physics",
+                },
+                ensure_ascii=False,
+            )
+        )
+        item = RawItem(
+            external_id="deep-1",
+            source="Quanta Magazine",
+            channel=CHANNEL_NEWS,
+            category=CATEGORY_PHYSICS,
+            title="New Quantum Gravity Approach",
+            summary="A new approach tackles the black hole information paradox.",
+            url="https://example.com/quantum-gravity",
+            published_at="2026-12-24T01:00:00Z",
+            raw_tags=("physics",),
+            language="en",
+            body_excerpt="Full fetched article text describing the revised calculation framework.",
+        )
+        summarizer = GeminiSummarizer(model="gemini-4-hydrogen", client=mock_client)
+        article = summarizer.format_article(item, edition="2026-12-24-morning")
+
+        prompt = mock_client.interactions.create.call_args.kwargs["input"]
+        self.assertIn("10 to 14", prompt)
+        self.assertIn("NEVER fabricate", prompt)
+        self.assertIn("Full fetched article text describing the revised calculation framework.", prompt)
+        self.assertEqual(len(article["paragraphs"]), 12)
+
+        digest = build_digest_document("2026-12-24-morning", revision=1, articles=[article])
+        _validate_against_schema("digest_latest.schema.json", digest)
+
+    def test_concurrent_summarization_preserves_order_and_isolates_failure(self) -> None:
+        client = FakeGCSClient()
+        store = GCSStore(bucket_name="concurrent-bucket", client=client)
+        src = LocalFeedFileSource(
+            [
+                LocalFeedSpec("Google News", FIXTURES_DIR / "sample_google_news_rss.xml", CHANNEL_NEWS, CATEGORY_PHYSICS, "en"),
+                LocalFeedSpec("NHK News", FIXTURES_DIR / "sample_rss.xml", CHANNEL_NEWS, CATEGORY_YOKOHAMA, "ja"),
+            ]
+        )
+
+        class SelectiveFailSummarizer:
+            def format_article(self, item: RawItem, edition: str, active_topics=()):
+                if item.category == CATEGORY_YOKOHAMA and "0" in item.external_id:
+                    raise RuntimeError("transient LLM error")
+                return {
+                    "id": item.stable_id(edition),
+                    "channel": item.channel,
+                    "category": item.category,
+                    "source": item.source,
+                    "title": f"[JP] {item.title}",
+                    "lead": item.summary[:120],
+                    "paragraphs": [item.summary],
+                    "url": item.url,
+                    "tags": [item.category],
+                    "edition": edition,
+                }
+
+        summary = run_batch(
+            store=store,
+            registry=SourceRegistry([src]),
+            summarizer=SelectiveFailSummarizer(),  # type: ignore[arg-type]
+            edition="2026-12-24-morning",
+            max_articles=28,
+            now_iso="2026-12-24T04:00:00Z",
+            enrich_excerpts=False,
+            summary_workers=4,
+        )
+        self.assertEqual(summary["articles_count"], 4)
+        digest_doc = store.read_json("digest_latest.json")
+        assert digest_doc is not None
+        _validate_against_schema("digest_latest.schema.json", digest_doc.data)
+        titles = [a["title"] for a in digest_doc.data["articles"]]
+        self.assertTrue(any(t.startswith("[JP] ") for t in titles))
 
 
 if __name__ == "__main__":

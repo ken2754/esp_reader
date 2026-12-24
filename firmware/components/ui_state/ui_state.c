@@ -100,6 +100,125 @@ epd_rect_t ui_star_badge_rect(const ui_ctx_t *ui)
     return r;
 }
 
+size_t ui_format_power_status(const ui_power_status_t *st, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (!st) {
+        return 0;
+    }
+
+    const char *chg = st->charging ? "CHG " : "";
+    const char *mode_suffix = "";
+    if (st->mode == UI_POWER_SYNCING) {
+        mode_suffix = " SYNC";
+    } else if (st->mode == UI_POWER_SLEEPING) {
+        mode_suffix = " SLP";
+    }
+
+    int n = 0;
+    if (st->available && st->battery_pct >= 0 && st->battery_pct <= 100) {
+        n = snprintf(out, out_cap, "%s%d%%%s", chg, st->battery_pct, mode_suffix);
+    } else {
+        n = snprintf(out, out_cap, "%s--%%%s", chg, mode_suffix);
+    }
+
+    if (n < 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    if ((size_t)n >= out_cap) {
+        return out_cap - 1u;
+    }
+    return (size_t)n;
+}
+
+epd_rect_t ui_power_badge_rect(const ui_ctx_t *ui)
+{
+    epd_rect_t r = { 0, 4u, 144u, 26u };
+    if (!ui) {
+        return r;
+    }
+    const uint16_t vw = viewport_w(ui);
+    const uint16_t w = 144u; /* Fits "CHG 100% SYNC" cleanly at 16px */
+
+    uint16_t right_edge = (uint16_t)(vw > ui->metrics.margin_x_px
+                                         ? vw - ui->metrics.margin_x_px
+                                         : vw);
+    if (ui->screen == UI_SCREEN_READER) {
+        epd_rect_t star = ui_star_badge_rect(ui);
+        right_edge = (star.x > 8u) ? (uint16_t)(star.x - 8u) : 0u;
+    }
+
+    uint16_t x = (right_edge > w) ? (uint16_t)(right_edge - w) : 0u;
+    x = (uint16_t)(x & ~7u); /* 8-pixel aligned for SSD1677 partial refresh */
+
+    r.x = x;
+    r.y = 4u;
+    r.w = w;
+    r.h = 26u;
+    return r;
+}
+
+static void draw_power_badge(ui_ctx_t *ui)
+{
+    if (!ui || !ui->epd || !ui->font) {
+        return;
+    }
+    const bool land = is_landscape(ui);
+    epd_rect_t rect = ui_power_badge_rect(ui);
+    epd_hal_fill_rect(ui->epd, rect, false, land);
+
+    char label[24];
+    size_t len = ui_format_power_status(&ui->power, label, sizeof(label));
+    if (len == 0) {
+        return;
+    }
+
+    /* Right-align label inside the power badge rectangle */
+    uint16_t text_w = 0;
+    const uint8_t *p = (const uint8_t *)label;
+    for (size_t i = 0; i < len; i++) {
+        glyph_bitmap_t g;
+        if (font_get_glyph(ui->font, FONT_ID_SMALL, p[i], &g)) {
+            text_w = (uint16_t)(text_w + g.advance_px);
+        }
+    }
+    uint16_t draw_x = (rect.w > text_w)
+                          ? (uint16_t)(rect.x + rect.w - text_w - 2u)
+                          : rect.x;
+    font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
+                             draw_x, 6u, label, len, land);
+}
+
+void ui_set_power_status(ui_ctx_t *ui, const ui_power_status_t *st)
+{
+    if (!ui || !st) {
+        return;
+    }
+    ui->power = *st;
+}
+
+bool ui_refresh_power_badge(ui_ctx_t *ui)
+{
+    if (!ui || !ui->epd || !ui->font) {
+        return false;
+    }
+    draw_power_badge(ui);
+    return epd_hal_flush_region(ui->epd, ui_power_badge_rect(ui), is_landscape(ui));
+}
+
+bool ui_show_sleep_indicator(ui_ctx_t *ui)
+{
+    if (!ui || !ui->epd || !ui->font) {
+        return false;
+    }
+    ui->power.mode = UI_POWER_SLEEPING;
+    return ui_refresh_power_badge(ui);
+}
+
 static bool ensure_reader_layout(ui_ctx_t *ui)
 {
     if (!ui->digest || ui->digest->article_count == 0 ||
@@ -173,6 +292,7 @@ static void render_list_screen(ui_ctx_t *ui)
     const char *edition = (ui->digest && ui->digest->edition[0]) ? ui->digest->edition : "NO DIGEST";
     font_renderer_draw_slice(ui->font, ui->epd, FONT_ID_SMALL,
                              ui->metrics.margin_x_px, 6, edition, strlen(edition), land);
+    draw_power_badge(ui);
     epd_rect_t sep = { 0, (uint16_t)(ui->metrics.header_h_px - 2u), vw, 2 };
     epd_hal_fill_rect(ui->epd, sep, true, land);
 
@@ -246,6 +366,7 @@ static void render_reader_screen(ui_ctx_t *ui)
                                  hdr_x, 6,
                                  art->source, strlen(art->source), land);
     }
+    draw_power_badge(ui);
     draw_star_badge(ui, ui_star_badge_rect(ui), device_state_is_starred(ui->state, art->id));
     epd_rect_t sep = { 0, (uint16_t)(ui->metrics.header_h_px - 2u), vw, 2 };
     epd_hal_fill_rect(ui->epd, sep, true, land);
@@ -314,6 +435,10 @@ bool ui_init(ui_ctx_t *ui,
     ui->font = font;
     ui->layout_cache = layout_cache;
     ui->metrics = layout_default_metrics(EPD_PANEL_SHORT_PX, EPD_PANEL_LONG_PX);
+    ui->power.available = false;
+    ui->power.battery_pct = -1;
+    ui->power.charging = false;
+    ui->power.mode = UI_POWER_ACTIVE;
     sync_font_metrics(font, &ui->metrics);
 
     return ui_render(ui, EPD_REFRESH_FULL);

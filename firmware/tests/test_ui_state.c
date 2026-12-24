@@ -243,10 +243,72 @@ static void test_ui_category_badge_mapping(void)
     ASSERT_STR_EQ(ui_category_badge(NULL), "");
 }
 
+static void test_ui_power_status_and_sleep_indicator(void)
+{
+    char buf[32];
+
+    ui_power_status_t st = { .available = true, .battery_pct = 85, .charging = false, .mode = UI_POWER_ACTIVE };
+    ASSERT_TRUE(ui_format_power_status(&st, buf, sizeof(buf)) > 0);
+    ASSERT_STR_EQ(buf, "85%");
+
+    st.charging = true;
+    st.mode = UI_POWER_SLEEPING;
+    ui_format_power_status(&st, buf, sizeof(buf));
+    ASSERT_STR_EQ(buf, "CHG 85% SLP");
+
+    st.charging = false;
+    st.mode = UI_POWER_SYNCING;
+    ui_format_power_status(&st, buf, sizeof(buf));
+    ASSERT_STR_EQ(buf, "85% SYNC");
+
+    st.available = false;
+    st.battery_pct = -1;
+    st.mode = UI_POWER_SLEEPING;
+    ui_format_power_status(&st, buf, sizeof(buf));
+    ASSERT_STR_EQ(buf, "--% SLP");
+
+    /* Verify header badge partial refresh and Reader non-overlap with Star badge */
+    digest_doc_t digest;
+    digest_doc_init(&digest);
+    layout_cache_t cache;
+    layout_cache_init(&cache);
+    device_state_t state;
+    device_state_init_default(&state);
+    epd_hal_t epd;
+    font_renderer_t font;
+    ASSERT_TRUE(epd_hal_init(&epd));
+    font_renderer_init(&font, NULL, NULL);
+    ASSERT_TRUE(storage_parse_digest_json(SAMPLE_DIGEST_JSON, strlen(SAMPLE_DIGEST_JSON),
+                                          &digest, &cache));
+
+    ui_ctx_t ui;
+    ASSERT_TRUE(ui_init(&ui, &digest, &state, &epd, &font, &cache));
+    epd_rect_t list_pwr = ui_power_badge_rect(&ui);
+    ASSERT_EQ(list_pwr.x % 8u, 0);
+
+    ui_power_status_t live = { .available = true, .battery_pct = 72, .charging = false, .mode = UI_POWER_ACTIVE };
+    ui_set_power_status(&ui, &live);
+    uint32_t partials_before = epd.partial_refresh_count;
+    ASSERT_TRUE(ui_show_sleep_indicator(&ui));
+    ASSERT_EQ(ui.power.mode, UI_POWER_SLEEPING);
+    ASSERT_EQ(epd.partial_refresh_count, partials_before + 1);
+    ASSERT_EQ(epd.last_partial_rect.x % 8u, 0);
+
+    /* Reader screen: power badge must not overlap Star badge */
+    ASSERT_TRUE(ui_handle_event(&ui, UI_EV_SELECT));
+    epd_rect_t reader_pwr = ui_power_badge_rect(&ui);
+    epd_rect_t reader_star = ui_star_badge_rect(&ui);
+    ASSERT_TRUE(reader_pwr.x + reader_pwr.w <= reader_star.x);
+    ASSERT_EQ(reader_pwr.x % 8u, 0);
+
+    digest_doc_free(&digest);
+}
+
 void run_ui_state_tests(void)
 {
     RUN_TEST(test_ui_state_transitions_and_star_partial_refresh);
     RUN_TEST(test_ui_category_badge_mapping);
+    RUN_TEST(test_ui_power_status_and_sleep_indicator);
     RUN_TEST(test_epd_auto_full_refresh_and_sleep);
     RUN_TEST(test_epd_coordinate_orientation_mapping);
 }

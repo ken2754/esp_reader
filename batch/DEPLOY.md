@@ -13,7 +13,8 @@ No Google Drive, no OAuth2, and no stateful database (Cloud SQL, Firestore, Redi
 | `GCS_BUCKET_NAME` | Env var | Private GCS bucket name (e.g., `espresso-server-esp-reader`). |
 | `GEMINI_API_KEY` | Secret Manager | Gemini API key (`gemini-api-key:latest`). |
 | `GEMINI_MODEL` | Env var (optional) | Gemini model ID (default: `gemini-4-hydrogen`). |
-| `DIGEST_MAX_ARTICLES` | Env var (optional) | Target articles per daily digest (default: `14`). |
+| `DIGEST_MAX_ARTICLES` | Env var (optional) | Target articles per daily digest (default: `28`). |
+| `DIGEST_SUMMARY_WORKERS` | Env var (optional) | Bounded worker threads for excerpt fetch & Gemini calls (default: `4`). |
 | `GOOGLE_NEWS_QUERIES_JSON` | Env var (optional) | Optional JSON array overriding default Google News RSS queries. |
 
 ---
@@ -67,10 +68,10 @@ gcloud run jobs deploy "${JOB_NAME}" \
   --service-account="${BATCH_SA}" \
   --tasks=1 \
   --max-retries=1 \
-  --task-timeout=300s \
+  --task-timeout=900s \
   --memory=512Mi \
   --cpu=1 \
-  --set-env-vars="GCS_BUCKET_NAME=${GCS_BUCKET_NAME},GEMINI_MODEL=gemini-4-hydrogen,DIGEST_MAX_ARTICLES=14" \
+  --set-env-vars="GCS_BUCKET_NAME=${GCS_BUCKET_NAME},GEMINI_MODEL=gemini-4-hydrogen,DIGEST_MAX_ARTICLES=28,DIGEST_SUMMARY_WORKERS=4" \
   --set-secrets="GEMINI_API_KEY=gemini-api-key:latest" \
   --quiet
 ```

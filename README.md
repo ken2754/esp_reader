@@ -1,10 +1,11 @@
-# E-Paper News Reader v2 (ESP32-S3 + GCS + Cloud Run)
+# E-Paper News Reader v3 (ESP32-S3 + GCS + Cloud Run)
 
 An offline-first, text-only Japanese e-paper news reader built for the **Waveshare ESP32-S3 + 3.97" EPD HAT**, paired with a stateless **Google Cloud Run Jobs** nightly batch pipeline, a private **Google Cloud Storage (GCS)** JSON store, and a scale-to-zero **Cloud Run Sync API** authenticated with a static Bearer token (**no Google Drive, no OAuth2**).
 
 ## Core Design Constraints
 
 - **1bpp only, no images, no 2bpp grayscale**: Speed and responsiveness take priority over visual richness.
+- **Deep-reading commute volume**: Targets **24–30 rich articles/day** with **10–18 detailed Japanese paragraphs** (~200–500 JP chars each, easily 10+ portrait pages on the 3.97" EPD), designed for a ~1-hour commute.
 - **Edge-side layout & Japanese Kinsoku (禁則処理)**: All UTF-8 decoding, line wrapping, Japanese Kinsoku (行頭禁則 / 行末禁則), and pagination run locally in pure C on the ESP32-S3. Users can switch **portrait/landscape** and **2 discrete bitmap font sizes (`pref_font_scale`: `1` | `2`)** instantaneously without re-fetching from the cloud.
 - **Fast offline triage**: List (with Japanese category badges `[物理]`, `[工作]`, `[横浜]`, `[AI]`, `[追跡]`) -> Reader -> Star toggle with immediate local partial/region e-paper feedback.
 - **Stateless GCS JSON store (no DB, no Google Drive / OAuth2)**: A private GCS bucket (`gs://espresso-server-esp-reader`) holds three auditable JSON files (`digest_latest.json`, `device_state.json`, `topics_watch.json`) protected by `if_generation_match` optimistic concurrency.
@@ -19,7 +20,7 @@ An offline-first, text-only Japanese e-paper news reader built for the **Wavesha
 ```text
 epaper-news-reader/
 ├── .gitignore                                 # Ignores build/test binaries, __pycache__, .env, secrets
-├── README.md                                  # v2 architecture, contract, timeline, verification plan
+├── README.md                                  # v3 architecture, contract, controls, timeline, verification plan
 ├── schemas/                                   # JSON Schema (Draft 2020-12) contract & validator
 │   ├── digest_latest.schema.json              # Cloud -> Device daily text-only digest (with category enum)
 │   ├── device_state.schema.json               # Device -> Cloud stars, read state, display prefs
@@ -55,10 +56,12 @@ epaper-news-reader/
     ├── main/                                  # ESP-IDF entrypoint (app_main.c, 04:30 JST wake & render)
     ├── components/                            # Modular C components:
     │   ├── epd_hal/                           # 1bpp framebuffer, SPI/GPIO pins, partial refresh hook
-    │   ├── kinsoku_layout/                    # Pure-C UTF-8 + Japanese Kinsoku + layout cache
     │   ├── font_renderer/                     # 2-size local JP bitmap font blit interface (EPDF v1)
+    │   ├── input_driver/                      # GPIO buttons (BOOT/UP/DOWN/PUSH) unified action mapping
+    │   ├── kinsoku_layout/                    # Pure-C UTF-8 + Japanese Kinsoku + layout cache
+    │   ├── power_pmic/                        # AXP2101 (0x34) battery %, charging & sleep preparation
     │   ├── storage/                           # SD/LittleFS + cJSON loader/saver (`category` support)
-    │   ├── ui_state/                          # List (category badges) -> Reader -> Star toggle state machine
+    │   ├── ui_state/                          # List (category badges) -> Reader -> Star + header status
     │   └── wifi_sync/                         # Nightly Wi-Fi wake + Bearer token HTTPS Sync API client
     └── tests/                                 # Host-runnable C unit tests (`gcc -std=c11 -Wall -Wextra -Werror`)
 ```
@@ -104,7 +107,7 @@ epaper-news-reader/
 1. **04:00 JST — Cloud Batch (`esp-reader-nightly`)**:
    - Reads `device_state.json` and `topics_watch.json` from GCS.
    - Reconciles `starred_ids`: promotes new tags (bounded by `max_new_per_run` and `max_active_topics`), decays stale topics, and immediately removes any topic whose backing stars were cleared.
-   - Fetches Google News RSS Search feeds (JP + EN) across the 4 core categories plus active `watch` topics, deduplicates and balances (~12–16 articles/day), and translates/summarizes every article into Japanese via Gemini.
+   - Fetches Google News RSS Search feeds (JP + EN) across the 4 core categories plus active `watch` topics, deduplicates and balances (24–30 rich articles/day for a ~1-hour commute), and translates/summarizes every article into 10–18 detailed Japanese paragraphs via Gemini.
    - Writes `topics_watch.json` and `digest_latest.json` atomically to GCS using `if_generation_match`.
 2. **04:30 JST — Device Wake & Pre-Render (`ESP_SLEEP_WAKEUP_TIMER`)**:
    - ESP32-S3 wakes from deep sleep, connects to Wi-Fi STA, and syncs wall-clock time via SNTP (`pool.ntp.org`, `TZ=JST-9`).
@@ -137,15 +140,44 @@ epaper-news-reader/
 
 ---
 
+## Hardware Controls & Header Bar Status
+
+Button mapping is unified between the List and Reader screens so `BOOT` always toggles ★ Star:
+
+| Button | Press | List Screen | Reader Screen |
+| :--- | :--- | :--- | :--- |
+| `BOOT` | Short | ★ Star toggle | ★ Star toggle (unified with List) |
+| `PUSH` | Short | Open article | Back to List |
+| `UP` / `DOWN` | Short | Previous / next article | Previous / next page |
+| `UP` / `DOWN` | Long (1s) | Toggle orientation / font size | Toggle orientation / font size |
+| `BOOT` | Long (2s) | Manual Wi-Fi sync | Manual Wi-Fi sync |
+
+### Header Bar Power & Sleep Indicator (AXP2101)
+- The top-right corner of the header bar on both List and Reader screens displays the live battery state from the **AXP2101 PMIC (`0x34`)** along with the device power/sleep mode:
+  - Examples: `85%`, `CHG 85%`, `85% SYNC`, `85% SLP`, `CHG 85% SLP`, or `--% SLP` when the PMIC is unavailable.
+  - Right before deep sleep, the header updates to **`SLP`** via partial refresh so it is immediately clear whether the device is awake or sleeping.
+  - During timer/cold-boot/manual Wi-Fi sync, **`SYNC`** is displayed in the header bar; waking via `BOOT` clears `SLP` back to active mode.
+
+---
+
 ## JSON Data Contract Summary
 
-All three contracts use JSON Schema Draft 2020-12, `snake_case` keys, `schema_version: 1`, `additionalProperties: false`, and flat C-friendly types for `cJSON` parsing.
+All three contracts use JSON Schema Draft 2020-12, `snake_case` keys, `schema_version: 1`, `additionalProperties: false`, and flat C-friendly types for `cJSON` parsing. The v3 deep-reading upgrade keeps `schema_version: 1` (backward compatible).
 
 | File | Direction | Key Fields |
 | :--- | :--- | :--- |
 | [`digest_latest.schema.json`](schemas/digest_latest.schema.json) | Cloud -> Device | `schema_version`, `edition`, `generated_at`, `revision`, `articles[]` (`id`, `channel`, `category`, `source`, `title`, `lead`, `paragraphs[]`, `url`, `tags[]`, `edition`) |
 | [`device_state.schema.json`](schemas/device_state.schema.json) | Device -> Cloud | `schema_version`, `edition`, `device_revision`, `base_revision`, `updated_at`, `starred_ids[]`, `read_ids[]`, `pref_orient` (`"portrait"` \| `"landscape"`), `pref_font_scale` (`1` \| `2`) |
 | [`topics_watch.schema.json`](schemas/topics_watch.schema.json) | Cloud loop | `schema_version`, `revision`, `updated_at`, `last_device_revision`, `max_active_topics`, `max_new_per_run`, `topics[]` (`topic`, `label`, `status`, `weight`, `source_article_ids[]`, `promoted_at`, `last_boosted_at`, `removed_at`) |
+
+### `digest_latest.schema.json` Volume & Bounds
+- Target reading volume: **24–30 articles/day**, each with **10–18 detailed Japanese paragraphs** (~200–500 JP chars per paragraph, 10+ portrait pages on the 3.97" EPD for a ~1-hour commute).
+- Hard schema bounds (unchanged from v2 to keep ESP32-S3 memory bounded):
+  - `articles`: `minItems: 0`, `maxItems: 50`
+  - `title`: `maxLength: 200`
+  - `lead`: `maxLength: 500`
+  - `paragraphs`: `minItems: 1`, `maxItems: 30`
+  - `paragraphs[]`: `maxLength: 2000`
 
 ### `pref_font_scale` Convention
 - `1`: Standard / compact local Japanese bitmap font.

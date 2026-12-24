@@ -145,8 +145,48 @@ static void test_epdf_v1_font_lookup(void)
     ASSERT_EQ(g.bitmap[0], 0xFF);
 }
 
+static void test_layout_deep_article_pagination(void)
+{
+    /* Static/heap cache to avoid blowing host stack */
+    layout_cache_t *cache = (layout_cache_t *)calloc(1, sizeof(*cache));
+    ASSERT_TRUE(cache != NULL);
+    layout_cache_init(cache);
+
+    const char *deep_para =
+        "第一に、電子ペーパー端末における長文記事の読書体験は、通勤時間中のオフライン利用と視認性の高さによって決まります。"
+        "第二に、ESP32-S3のPSRAMと静的BSSを活用してレイアウトキャッシュを保持することで、スタック消費を抑えながら16ページ以上の記事も滑らかに分割できます。"
+        "第三に、日本語の禁則処理と適切な段落余白を組み合わせることで、新聞の解説記事に近い読みやすさを実現します。";
+
+    const char *paras[24];
+    for (int i = 0; i < 24; i++) {
+        paras[i] = deep_para;
+    }
+
+    layout_article_view_t art = {
+        .article_id = "art_deep_001",
+        .title = "長文ニュース記事のページ分割テスト（通勤ボリューム検証）",
+        .lead = "24段落の長文日本語記事が10ページ以上に欠損なく分割されることを検証します。",
+        .paragraphs = paras,
+        .paragraph_count = 24,
+    };
+
+    layout_metrics_t metrics = layout_default_metrics(EPD_PANEL_SHORT_PX, EPD_PANEL_LONG_PX);
+    ASSERT_TRUE(layout_paginate_article(cache, &art, 10,
+                                        LAYOUT_ORIENT_PORTRAIT, LAYOUT_FONT_LARGE, &metrics));
+    ASSERT_TRUE(cache->valid);
+    ASSERT_TRUE(cache->page_count >= 10u);
+    ASSERT_TRUE(cache->page_count <= LAYOUT_MAX_PAGES);
+    ASSERT_TRUE(cache->line_count <= LAYOUT_MAX_LINES);
+    /* Verify the very last paragraph (index 23) was paginated without truncation */
+    ASSERT_EQ(cache->lines[cache->line_count - 1u].kind, LAYOUT_BLOCK_PARAGRAPH);
+    ASSERT_EQ(cache->lines[cache->line_count - 1u].paragraph_index, 23);
+
+    free(cache);
+}
+
 void run_layout_tests(void)
 {
     RUN_TEST(test_layout_cache_invalidation_orient_and_font);
+    RUN_TEST(test_layout_deep_article_pagination);
     RUN_TEST(test_epdf_v1_font_lookup);
 }
