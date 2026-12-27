@@ -30,6 +30,9 @@ venv/
 *.key
 *service-account*.json
 *credentials*.json
+*client_secret*.json
+firmware/nvs_secrets.csv
+firmware/nvs_secrets.bin
 
 # OS / editor noise
 .DS_Store
